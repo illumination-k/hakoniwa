@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -42,6 +44,12 @@ type Config struct {
 // Store is a container on Azure Blob Storage.
 type Store struct {
 	container *container.Client
+	// credential and containerName are for signing SAS URLs (see presign).
+	credential    *sas.SharedKeyCredential
+	containerName string
+	// containerURL is cfg.ContainerURL without a trailing slash; presigned
+	// URLs are built from it.
+	containerURL string
 }
 
 var (
@@ -59,7 +67,37 @@ func New(cfg Config) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("azureblob: client: %w", err)
 	}
-	return &Store{container: client}, nil
+	name, err := containerName(cfg.ContainerURL, cfg.AccountName)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{
+		container:     client,
+		credential:    credential,
+		containerName: name,
+		containerURL:  strings.TrimSuffix(cfg.ContainerURL, "/"),
+	}, nil
+}
+
+// containerName extracts the container name from a container URL. Azure's own
+// endpoints are host-style (https://<account>.blob.core.windows.net/<container>);
+// emulators and compatible endpoints are path-style
+// (http://<host>/<account>/<container>). The account name in the config says
+// which form it is.
+func containerName(containerURL, accountName string) (string, error) {
+	parsed, err := url.Parse(containerURL)
+	if err != nil {
+		return "", fmt.Errorf("azureblob: container url: %w", err)
+	}
+	segments := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	switch {
+	case len(segments) >= 2 && segments[0] == accountName:
+		return segments[1], nil
+	case segments[0] != "":
+		return segments[0], nil
+	default:
+		return "", fmt.Errorf("azureblob: container url %q has no container name", containerURL)
+	}
 }
 
 // Create implements objstate.Bucket.
@@ -149,7 +187,7 @@ func (s *Store) PresignPut(_ context.Context, key string, _ []byte, size int64, 
 	if size <= 0 {
 		return nil, fmt.Errorf("azureblob: presign put %s: size %d is not positive", key, size)
 	}
-	url, err := s.container.NewBlobClient(key).GetSASURL(sas.BlobPermissions{Create: true}, time.Now().Add(ttl), nil)
+	url, err := s.presign(key, sas.BlobPermissions{Create: true}, ttl)
 	if err != nil {
 		return nil, wrap("presign put", key, err)
 	}
@@ -161,8 +199,30 @@ func (s *Store) PresignPut(_ context.Context, key string, _ []byte, size int64, 
 
 // PresignGet implements hakoniwa.ObjectStore.
 func (s *Store) PresignGet(_ context.Context, key string, ttl time.Duration) (string, error) {
-	url, err := s.container.NewBlobClient(key).GetSASURL(sas.BlobPermissions{Read: true}, time.Now().Add(ttl), nil)
+	url, err := s.presign(key, sas.BlobPermissions{Read: true}, ttl)
 	return url, wrap("presign get", key, err)
+}
+
+// presign signs a blob SAS from the configured names instead of letting the
+// SDK parse them out of the blob URL (blob.Client.GetSASURL). That parse
+// assumes a host-style URL: with a path-style container URL under a DNS name
+// (an emulator in a cluster, say) it takes the first DNS label as the account
+// name, and the resulting SAS names a resource the service never sees, so
+// every upload is refused with AuthorizationFailure. The direct operations
+// are not affected: they sign with the credential's account name.
+func (s *Store) presign(key string, permissions sas.BlobPermissions, ttl time.Duration) (string, error) {
+	values := sas.BlobSignatureValues{
+		Version:       sas.Version,
+		ContainerName: s.containerName,
+		BlobName:      key,
+		Permissions:   permissions.String(),
+		ExpiryTime:    time.Now().Add(ttl).UTC(),
+	}
+	query, err := values.SignWithSharedKey(s.credential)
+	if err != nil {
+		return "", err
+	}
+	return s.containerURL + "/" + url.PathEscape(key) + "?" + query.Encode(), nil
 }
 
 // wrap adds context to err and maps it to the hakoniwa sentinel errors.
