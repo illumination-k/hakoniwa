@@ -36,3 +36,16 @@ go run ./cmd/hakoniwa version
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+## Kubernetes e2e
+
+`test/e2e/run.sh` is the smoke-test template for the Kubernetes side: it
+builds the `Dockerfile`, loads the image into a local
+[kind](https://kind.sigs.k8s.io/) cluster, applies `deploy/job.yaml` (a Job
+running `hakoniwa version`) and asserts on its logs. The E2E Kubernetes
+workflow runs it on CI whenever the code, image or manifests change.
+
+```bash
+kind create cluster
+mise run e2e
+```

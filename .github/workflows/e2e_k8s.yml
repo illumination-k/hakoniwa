@@ -1,0 +1,52 @@
+name: E2E Kubernetes
+
+# The e2e needs a Docker daemon for kind, so unlike the lint workflows this
+# one cannot use ubuntu-slim. It only runs when code, the image, the
+# manifests or the e2e itself change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "deploy/**"
+      - "test/e2e/**"
+      - ".github/workflows/e2e_k8s.yml"
+  pull_request:
+    paths:
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "deploy/**"
+      - "test/e2e/**"
+      - ".github/workflows/e2e_k8s.yml"
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: hakoniwa-e2e
+
+      - name: Run e2e
+        env:
+          KIND_CLUSTER_NAME: hakoniwa-e2e
+        run: test/e2e/run.sh
