@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
 	"github.com/illumination-k/hakoniwa/internal/archive"
@@ -96,8 +97,13 @@ func (a *Agent) doStorage(req *http.Request) (*http.Response, error) {
 		return nil, storageError(fmt.Errorf("%s: %w", req.Method, err))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		// The body of a storage error says why (an Azure error code, an S3
+		// error code); it never contains the presigned URL or its signature.
+		// Without it a 403 from the storage is not diagnosable at all.
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		return nil, storageError(fmt.Errorf("%s: unexpected status %d", req.Method, resp.StatusCode))
+		return nil, storageError(fmt.Errorf("%s: unexpected status %d: %s",
+			req.Method, resp.StatusCode, strings.TrimSpace(string(detail))))
 	}
 	return resp, nil
 }

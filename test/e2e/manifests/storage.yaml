@@ -73,6 +73,7 @@ spec:
             - --inMemoryPersistence
             - --disableProductStyleUrl
             - --skipApiVersionCheck
+            - --debug=/dev/stdout
           envFrom:
             - secretRef:
                 name: azurite
