@@ -1,7 +1,8 @@
 version: "2"
 
 run:
-  timeout: 5m
+  # The first analysis of client-go takes several minutes without a cache.
+  timeout: 20m
   tests: true
   modules-download-mode: readonly
 

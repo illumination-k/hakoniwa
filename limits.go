@@ -1,0 +1,94 @@
+package hakoniwa
+
+import (
+	"cmp"
+	"time"
+)
+
+// Limits bounds what sessions may use. Zero fields take the defaults.
+type Limits struct {
+	// WorkspaceBytes limits the uncompressed size of a checkpoint (2 GiB).
+	WorkspaceBytes int64
+	// Generations (50) and GenerationBytes (20 GiB) limit what is kept per
+	// session. Older generations are deleted to stay below them.
+	Generations     int
+	GenerationBytes int64
+
+	// Sandboxes limits how many sessions of a namespace may have a running
+	// sandbox (20). It applies whenever a sandbox is started, also to resume or
+	// restore a session. Replacing the sandbox of a session counts as one.
+	Sandboxes int
+	// SandboxLifetime (24 h) is when a session is suspended even if it is in
+	// use. It must be shorter than any deadline of the Runtime, which would not
+	// save anything.
+	SandboxLifetime time.Duration
+	// MinIdleTimeout is the shortest idle timeout a session may have (300 s).
+	MinIdleTimeout time.Duration
+
+	// StartTimeout limits the creation of a sandbox (120 s),
+	// CheckpointTimeout (300 s) and RestoreTimeout (600 s) the transfers.
+	StartTimeout      time.Duration
+	CheckpointTimeout time.Duration
+	RestoreTimeout    time.Duration
+}
+
+func (l Limits) withDefaults() Limits {
+	return Limits{
+		WorkspaceBytes:    cmp.Or(l.WorkspaceBytes, 2<<30),
+		Generations:       cmp.Or(l.Generations, 50),
+		GenerationBytes:   cmp.Or(l.GenerationBytes, 20<<30),
+		Sandboxes:         cmp.Or(l.Sandboxes, 20),
+		SandboxLifetime:   cmp.Or(l.SandboxLifetime, 24*time.Hour),
+		MinIdleTimeout:    cmp.Or(l.MinIdleTimeout, 300*time.Second),
+		StartTimeout:      cmp.Or(l.StartTimeout, 120*time.Second),
+		CheckpointTimeout: cmp.Or(l.CheckpointTimeout, 300*time.Second),
+		RestoreTimeout:    cmp.Or(l.RestoreTimeout, 600*time.Second),
+	}
+}
+
+// Limits that are part of how the operations are defined.
+const (
+	// MaxRetention is the longest time that data is kept after Destroy.
+	MaxRetention = 7 * 24 * time.Hour
+
+	maxLabelLength = 64
+
+	// Labels and the environment are part of every state record. Bytes are those
+	// of names and values together.
+	maxEnvCount   = 256
+	maxEnvBytes   = 32 << 10
+	maxLabelCount = 16
+	maxLabelBytes = 4 << 10
+
+	defaultIdleTimeoutSeconds = 1800
+	maxIdleTimeoutSeconds     = 14400
+
+	// suspendRetryInterval is the pause after a sandbox could not be reclaimed.
+	suspendRetryInterval = 5 * time.Minute
+	// revisionRetention is how long superseded state records are kept.
+	revisionRetention = 24 * time.Hour
+	// archiveGrace is how old an archive without a manifest must be to count as
+	// garbage. The manifest is normally written right after the upload.
+	archiveGrace = 24 * time.Hour
+	// orphanGrace is how long a sandbox without a state record is left alone
+	// after it was first seen, and orphanAlarm how many of them are suspicious if
+	// they are also the majority.
+	orphanGrace = 10 * time.Minute
+	orphanAlarm = 5
+
+	// presignMargin is how much longer a presigned request is valid than the
+	// operation that uses it may take.
+	presignMargin = 5 * time.Minute
+	// statusTimeout limits asking an agent once what it is doing. An agent that
+	// an earlier Manager left behind is asked every takeoverInterval, and after
+	// takeoverTimeout its sandbox counts as lost.
+	statusTimeout    = 5 * time.Second
+	takeoverInterval = time.Second
+	takeoverTimeout  = time.Minute
+	// cleanupTimeout limits cleaning up, which goes on after a timeout.
+	cleanupTimeout = 30 * time.Second
+	// execMargin is for stopping processes and returning the output.
+	execMargin = time.Minute
+	// destroyTimeout is enough to delete many archives.
+	destroyTimeout = 5 * time.Minute
+)

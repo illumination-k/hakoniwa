@@ -33,13 +33,29 @@ concurrency:
 jobs:
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          install_args: go
+        env:
+          # Avoid GitHub API rate limits for aqua-backed tools
+          GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Cache Go modules and build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: "${{ runner.os }}-go-e2e-${{ hashFiles('go.sum') }}"
+          restore-keys: "${{ runner.os }}-go-"
 
       - name: Create kind cluster
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
@@ -50,3 +66,13 @@ jobs:
         env:
           KIND_CLUSTER_NAME: hakoniwa-e2e
         run: test/e2e/run.sh
+
+      - name: Show cluster state
+        if: failure()
+        run: |
+          kubectl get pods,events -A -o wide
+          kubectl describe pods -n hakoniwa-system
+          kubectl describe pods -n hakoniwa-sandboxes | grep -v TOKEN
+          kubectl logs -n hakoniwa-system deployment/hakoniwa-server --tail=200
+          kubectl logs -n hakoniwa-e2e deployment/rustfs --tail=50
+          kubectl logs -n hakoniwa-e2e deployment/azurite --tail=50

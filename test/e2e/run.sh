@@ -1,33 +1,91 @@
 #!/usr/bin/env bash
-# Kubernetes e2e smoke test: build the hakoniwa image, load it into the
-# local kind cluster (when kind is in use), run deploy/job.yaml as a Job and
-# assert that `hakoniwa version` prints the version line.
+# Kubernetes e2e: deploys the server and object storage into a kind cluster and
+# runs the Go tests in this directory against it, first on RustFS, then the
+# checkpoint part again on Azurite. This script only prepares; what is checked
+# is in e2e_test.go.
 #
-# Prerequisites: docker, kubectl pointing at a cluster; kind is optional but
-# is what CI uses (.github/workflows/e2e_k8s.yml). Environment:
-#   IMAGE              image tag to build and run (default: hakoniwa:e2e,
-#                      must match deploy/job.yaml)
-#   KIND_CLUSTER_NAME  kind cluster to load the image into (default: the
-#                      first cluster reported by `kind get clusters`)
+# Needs Docker, Go, kubectl, openssl and a running kind cluster (kind create
+# cluster), which has to be the current kubectl context.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-IMAGE="${IMAGE:-hakoniwa:e2e}"
-JOB="hakoniwa-e2e-version"
-
-docker build -t "${IMAGE}" .
-
-if command -v kind >/dev/null 2>&1 && [ -n "$(kind get clusters 2>/dev/null)" ]; then
-	cluster="${KIND_CLUSTER_NAME:-$(kind get clusters | head -n 1)}"
-	kind load docker-image "${IMAGE}" --name "${cluster}"
+cluster="${KIND_CLUSTER_NAME:-kind}"
+if [ "$(kubectl config current-context)" != "kind-${cluster}" ]; then
+	echo "the current kubectl context is not kind-${cluster}" >&2
+	exit 1
 fi
 
-kubectl delete job "${JOB}" --ignore-not-found
-kubectl apply -f deploy/job.yaml
-kubectl wait --for=condition=complete "job/${JOB}" --timeout=180s
+for target in server agent sandbox; do
+	docker build --target "${target}" --tag "hakoniwa-${target}:e2e" .
+done
+kind load docker-image --name "${cluster}" hakoniwa-server:e2e hakoniwa-agent:e2e hakoniwa-sandbox:e2e
 
-logs="$(kubectl logs "job/${JOB}")"
-echo "${logs}"
-grep -q '^hakoniwa ' <<<"${logs}"
-echo "e2e passed: hakoniwa version ran on Kubernetes"
+# Nothing here outlives the cluster, so all credentials are made up.
+AWS_ACCESS_KEY_ID="$(openssl rand -hex 10)"
+AWS_SECRET_ACCESS_KEY="$(openssl rand -hex 20)"
+AZURE_ACCOUNT_NAME=hakoniwa
+AZURE_ACCOUNT_KEY="$(openssl rand -base64 64 | tr -d '\n')"
+HAKONIWA_E2E_API_KEY="$(openssl rand -hex 32)"
+HAKONIWA_E2E_OTHER_API_KEY="$(openssl rand -hex 32)"
+export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AZURE_ACCOUNT_NAME AZURE_ACCOUNT_KEY
+HAKONIWA_E2E_S3_ENDPOINT=http://127.0.0.1:39000 # forwarded below
+export HAKONIWA_E2E_API_KEY HAKONIWA_E2E_OTHER_API_KEY HAKONIWA_E2E_S3_ENDPOINT
+
+key_hash() {
+	printf '%s' "$1" | sha256sum | cut -d ' ' -f 1
+}
+
+# create_secret NAMESPACE NAME KEY=VALUE...
+create_secret() {
+	local namespace="$1" name="$2"
+	shift 2
+	printf '%s\n' "$@" |
+		kubectl create secret generic "${name}" -n "${namespace}" --from-env-file=/dev/stdin --dry-run=client -o yaml |
+		kubectl apply -f -
+}
+
+kubectl apply -f deploy/namespaces.yaml
+kubectl create namespace hakoniwa-e2e --dry-run=client -o yaml | kubectl apply -f -
+create_secret hakoniwa-e2e rustfs \
+	"RUSTFS_ACCESS_KEY=${AWS_ACCESS_KEY_ID}" \
+	"RUSTFS_SECRET_KEY=${AWS_SECRET_ACCESS_KEY}"
+create_secret hakoniwa-e2e azurite \
+	"AZURITE_ACCOUNTS=${AZURE_ACCOUNT_NAME}:${AZURE_ACCOUNT_KEY}"
+create_secret hakoniwa-system hakoniwa-server \
+	"HAKONIWA_POD_TOKEN_SECRET=$(openssl rand -hex 32)" \
+	"HAKONIWA_API_KEYS={\"e2e\":\"$(key_hash "${HAKONIWA_E2E_API_KEY}")\",\"other\":\"$(key_hash "${HAKONIWA_E2E_OTHER_API_KEY}")\"}" \
+	"AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}" \
+	"AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}" \
+	"HAKONIWA_AZURE_ACCOUNT_KEY=${AZURE_ACCOUNT_KEY}"
+kubectl apply -k test/e2e/manifests
+
+# In a cluster that was used before, this is what picks up the new Secrets and
+# images.
+kubectl rollout restart -n hakoniwa-e2e deployment/rustfs deployment/azurite
+kubectl rollout status -n hakoniwa-e2e deployment/rustfs --timeout=300s
+kubectl rollout status -n hakoniwa-e2e deployment/azurite --timeout=300s
+
+kubectl port-forward -n hakoniwa-e2e service/rustfs 39000:9000 >/dev/null &
+forwards=($!)
+kubectl port-forward -n hakoniwa-e2e service/azurite 31000:10000 >/dev/null &
+forwards+=($!)
+trap 'kill "${forwards[@]}" 2>/dev/null || true' EXIT
+go run ./test/e2e/mkbucket \
+	-s3-endpoint "${HAKONIWA_E2E_S3_ENDPOINT}" -s3-bucket hakoniwa \
+	-azure-container-url "http://127.0.0.1:31000/${AZURE_ACCOUNT_NAME}/hakoniwa"
+
+# use_storage TYPE
+use_storage() {
+	kubectl set env -n hakoniwa-system deployment/hakoniwa-server "HAKONIWA_STORAGE=$1"
+	kubectl rollout restart -n hakoniwa-system deployment/hakoniwa-server
+	kubectl rollout status -n hakoniwa-system deployment/hakoniwa-server --timeout=180s
+}
+
+echo "--- RustFS"
+use_storage s3
+go test -tags e2e -count=1 -timeout 20m -v ./test/e2e
+
+echo "--- Azurite"
+use_storage azureblob
+go test -tags e2e -count=1 -v -run '^TestCheckpoints$' ./test/e2e

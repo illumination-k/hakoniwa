@@ -1,0 +1,145 @@
+package fake
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/illumination-k/hakoniwa"
+	"github.com/illumination-k/hakoniwa/internal/agent"
+	"github.com/illumination-k/hakoniwa/internal/agentapi"
+)
+
+// Runtime is a hakoniwa.Runtime whose sandboxes are directories, each with a
+// real agent served on a loopback port. Commands run as ordinary processes of
+// this machine: there is no isolation at all. Processes that a command leaves
+// behind are not stopped either, as only PID 1 can do that.
+type Runtime struct {
+	dir string
+
+	mu        sync.Mutex
+	sandboxes map[string]*sandbox
+}
+
+var _ hakoniwa.Runtime = (*Runtime)(nil)
+
+type sandbox struct {
+	ref    hakoniwa.SandboxRef
+	dir    string
+	server *httptest.Server
+}
+
+// NewRuntime returns a Runtime that keeps its sandboxes below dir. Call Close
+// when done.
+func NewRuntime(dir string) *Runtime {
+	return &Runtime{dir: dir, sandboxes: map[string]*sandbox{}}
+}
+
+// Close deletes all sandboxes.
+func (r *Runtime) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	errs := make([]error, 0, len(r.sandboxes))
+	for name := range r.sandboxes {
+		errs = append(errs, r.remove(name))
+	}
+	return errors.Join(errs...)
+}
+
+// CreateSandbox implements hakoniwa.Runtime.
+func (r *Runtime) CreateSandbox(ctx context.Context, spec hakoniwa.SandboxSpec) (*hakoniwa.SandboxRef, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	name := hakoniwa.PodName(spec.SessionKey, spec.Epoch)
+	if r.sandboxes[name] != nil {
+		return nil, fmt.Errorf("sandbox %s already exists", name)
+	}
+	uid := rand.Text()
+	dir := filepath.Join(r.dir, uid)
+	config := agent.Config{
+		Credentials:   agentapi.Credentials{Token: spec.Token, SessionKey: spec.SessionKey, Epoch: spec.Epoch},
+		WorkspaceDir:  filepath.Join(dir, "workspace"),
+		TmpDir:        filepath.Join(dir, "tmp"),
+		ArchiveDir:    filepath.Join(dir, "archive"),
+		Env:           []string{"PATH=" + os.Getenv("PATH")},
+		StopProcesses: func(context.Context) error { return nil },
+	}
+	for name, value := range spec.Env {
+		config.Env = append(config.Env, name+"="+value)
+	}
+	for _, d := range []string{config.WorkspaceDir, config.TmpDir, config.ArchiveDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	a, err := agent.New(config)
+	if err != nil {
+		return nil, err
+	}
+	server := httptest.NewServer(a.Handler())
+	s := &sandbox{dir: dir, server: server, ref: hakoniwa.SandboxRef{
+		Namespace:  spec.Namespace,
+		SessionKey: spec.SessionKey,
+		Epoch:      spec.Epoch,
+		Name:       name,
+		UID:        uid,
+		Address:    server.URL,
+		CreatedAt:  time.Now().UTC(),
+	}}
+	r.sandboxes[name] = s
+	ref := s.ref
+	return &ref, nil
+}
+
+// DeleteSandbox implements hakoniwa.Runtime.
+func (r *Runtime) DeleteSandbox(_ context.Context, ref *hakoniwa.SandboxRef) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.sandboxes[ref.Name]; s == nil || s.ref.UID != ref.UID {
+		return nil
+	}
+	return r.remove(ref.Name)
+}
+
+// remove requires r.mu.
+func (r *Runtime) remove(name string) error {
+	s := r.sandboxes[name]
+	delete(r.sandboxes, name)
+	// Requests in progress would otherwise delay Close until they are done.
+	s.server.CloseClientConnections()
+	s.server.Close()
+	return os.RemoveAll(s.dir)
+}
+
+// ListSandboxes implements hakoniwa.Runtime.
+func (r *Runtime) ListSandboxes(context.Context) ([]*hakoniwa.SandboxRef, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	refs := make([]*hakoniwa.SandboxRef, 0, len(r.sandboxes))
+	for _, s := range r.sandboxes {
+		ref := s.ref
+		refs = append(refs, &ref)
+	}
+	return refs, nil
+}
+
+// AgentClient implements hakoniwa.Runtime.
+func (r *Runtime) AgentClient(ref *hakoniwa.SandboxRef) (*http.Client, string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.sandboxes[ref.Name]
+	if s == nil || s.ref.UID != ref.UID {
+		return nil, "", fmt.Errorf("sandbox %s does not exist", ref.Name)
+	}
+	return s.server.Client(), s.server.URL, nil
+}

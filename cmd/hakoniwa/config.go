@@ -1,0 +1,200 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	"sigs.k8s.io/yaml"
+
+	"github.com/illumination-k/hakoniwa"
+	"github.com/illumination-k/hakoniwa/objectstore/azureblob"
+	"github.com/illumination-k/hakoniwa/objectstore/s3"
+	"github.com/illumination-k/hakoniwa/runtime/kube"
+)
+
+// config is the configuration of "hakoniwa serve". Every field can be in the
+// YAML file under its JSON name, and in the environment as envPrefix plus that
+// name in upper case, which wins. Anything but strings is JSON there. Secrets
+// belong in the environment.
+type config struct {
+	ListenAddr string `json:"listen_addr"`
+	// APIKeys maps namespaces to the hex SHA-256 of their API key.
+	APIKeys map[string]string `json:"api_keys"`
+	// PodTokenSecret is random and has at least 32 characters. Changing it
+	// cuts off all running sandboxes.
+	PodTokenSecret string `json:"pod_token_secret"`
+
+	// InstanceID identifies this installation. The first start records it in the
+	// bucket, and a server with another one refuses to start. If it is empty, the
+	// one in the bucket is used, which is random at first.
+	InstanceID string `json:"instance_id"`
+
+	// Storage is "s3" or "azureblob". Credentials for S3 come from the usual
+	// AWS variables or the workload identity.
+	Storage           string `json:"storage"`
+	S3Bucket          string `json:"s3_bucket"`
+	S3Region          string `json:"s3_region"`
+	S3Endpoint        string `json:"s3_endpoint"`
+	S3PresignEndpoint string `json:"s3_presign_endpoint"`
+	S3PathStyle       bool   `json:"s3_path_style"`
+	AzureContainerURL string `json:"azure_container_url"`
+	AzureAccountName  string `json:"azure_account_name"`
+	AzureAccountKey   string `json:"azure_account_key"`
+
+	// The rest of the sandbox settings and limits have the defaults of
+	// kube.Config and hakoniwa.Limits.
+	SandboxNamespace      string `json:"sandbox_namespace"`
+	SandboxImage          string `json:"sandbox_image"`
+	AgentImage            string `json:"agent_image"`
+	RuntimeClass          string `json:"runtime_class"`
+	SandboxCPU            string `json:"sandbox_cpu"`
+	SandboxMemory         string `json:"sandbox_memory"`
+	WorkspaceVolumeSize   string `json:"workspace_volume_size"`
+	TmpVolumeSize         string `json:"tmp_volume_size"`
+	ArchiveVolumeSize     string `json:"archive_volume_size"`
+	ActiveDeadlineSeconds int64  `json:"active_deadline_seconds"`
+
+	MaxWorkspaceBytes        int64 `json:"max_workspace_bytes"`
+	MaxGenerations           int   `json:"max_generations"`
+	MaxGenerationBytes       int64 `json:"max_generation_bytes"`
+	StartTimeoutSeconds      int64 `json:"start_timeout_seconds"`
+	CheckpointTimeoutSeconds int64 `json:"checkpoint_timeout_seconds"`
+	RestoreTimeoutSeconds    int64 `json:"restore_timeout_seconds"`
+
+	// MaxSandboxes is per namespace. SandboxLifetimeSeconds must be less than
+	// ActiveDeadlineSeconds.
+	MaxSandboxes           int   `json:"max_sandboxes"`
+	SandboxLifetimeSeconds int64 `json:"sandbox_lifetime_seconds"`
+	MinIdleTimeoutSeconds  int64 `json:"min_idle_timeout_seconds"`
+	SweepIntervalSeconds   int64 `json:"sweep_interval_seconds"`
+
+	LeaseNamespace string `json:"lease_namespace"`
+	LeaseName      string `json:"lease_name"`
+}
+
+const envPrefix = "HAKONIWA_"
+
+// loadConfig reads the file, if any, and then the environment.
+func loadConfig(path string, lookupEnv func(string) (string, bool)) (*config, error) {
+	c := &config{
+		ListenAddr:       ":8080",
+		Storage:          "s3",
+		SandboxNamespace: "hakoniwa-sandboxes",
+		LeaseNamespace:   "hakoniwa-system",
+		LeaseName:        "hakoniwa-server",
+	}
+	if path != "" {
+		content, err := os.ReadFile(path) //nolint:gosec // named by whoever starts the server
+		if err != nil {
+			return nil, err
+		}
+		if err := yaml.UnmarshalStrict(content, c); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	fields := reflect.ValueOf(c).Elem()
+	for i := range fields.NumField() {
+		name := envPrefix + strings.ToUpper(fields.Type().Field(i).Tag.Get("json"))
+		value, ok := lookupEnv(name)
+		if !ok {
+			continue
+		}
+		if field := fields.Field(i); field.Kind() == reflect.String {
+			field.SetString(value)
+		} else if err := json.Unmarshal([]byte(value), field.Addr().Interface()); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return c, c.validate()
+}
+
+// validate checks what is not checked where it is used.
+func (c *config) validate() error {
+	var errs []error
+	for name, value := range map[string]int64{
+		"active_deadline_seconds":    c.ActiveDeadlineSeconds,
+		"max_workspace_bytes":        c.MaxWorkspaceBytes,
+		"max_generations":            int64(c.MaxGenerations),
+		"max_generation_bytes":       c.MaxGenerationBytes,
+		"start_timeout_seconds":      c.StartTimeoutSeconds,
+		"checkpoint_timeout_seconds": c.CheckpointTimeoutSeconds,
+		"restore_timeout_seconds":    c.RestoreTimeoutSeconds,
+		"max_sandboxes":              int64(c.MaxSandboxes),
+		"sandbox_lifetime_seconds":   c.SandboxLifetimeSeconds,
+		"min_idle_timeout_seconds":   c.MinIdleTimeoutSeconds,
+		"sweep_interval_seconds":     c.SweepIntervalSeconds,
+	} {
+		if value < 0 {
+			errs = append(errs, fmt.Errorf("%s is negative", name))
+		}
+	}
+	if c.Storage != "s3" && c.Storage != "azureblob" {
+		errs = append(errs, fmt.Errorf("storage %q is neither s3 nor azureblob", c.Storage))
+	}
+	return errors.Join(errs...)
+}
+
+func (c *config) s3() s3.Config {
+	return s3.Config{
+		Bucket:          c.S3Bucket,
+		Region:          c.S3Region,
+		Endpoint:        c.S3Endpoint,
+		PresignEndpoint: c.S3PresignEndpoint,
+		UsePathStyle:    c.S3PathStyle,
+	}
+}
+
+func (c *config) azure() azureblob.Config {
+	return azureblob.Config{ContainerURL: c.AzureContainerURL, AccountName: c.AzureAccountName, AccountKey: c.AzureAccountKey}
+}
+
+func (c *config) limits() hakoniwa.Limits {
+	return hakoniwa.Limits{
+		WorkspaceBytes:    c.MaxWorkspaceBytes,
+		Generations:       c.MaxGenerations,
+		GenerationBytes:   c.MaxGenerationBytes,
+		Sandboxes:         c.MaxSandboxes,
+		SandboxLifetime:   time.Duration(c.SandboxLifetimeSeconds) * time.Second,
+		MinIdleTimeout:    time.Duration(c.MinIdleTimeoutSeconds) * time.Second,
+		StartTimeout:      time.Duration(c.StartTimeoutSeconds) * time.Second,
+		CheckpointTimeout: time.Duration(c.CheckpointTimeoutSeconds) * time.Second,
+		RestoreTimeout:    time.Duration(c.RestoreTimeoutSeconds) * time.Second,
+	}
+}
+
+func (c *config) kube(instanceID string) (kube.Config, error) {
+	k := kube.Config{
+		Namespace:        c.SandboxNamespace,
+		InstanceID:       instanceID,
+		Image:            c.SandboxImage,
+		AgentImage:       c.AgentImage,
+		RuntimeClassName: c.RuntimeClass,
+		ActiveDeadline:   time.Duration(c.ActiveDeadlineSeconds) * time.Second,
+	}
+	for _, field := range []struct {
+		name, value string
+		quantity    *resource.Quantity
+	}{
+		{"sandbox_cpu", c.SandboxCPU, &k.CPU},
+		{"sandbox_memory", c.SandboxMemory, &k.Memory},
+		{"workspace_volume_size", c.WorkspaceVolumeSize, &k.WorkspaceSize},
+		{"tmp_volume_size", c.TmpVolumeSize, &k.TmpSize},
+		{"archive_volume_size", c.ArchiveVolumeSize, &k.ArchiveSize},
+	} {
+		if field.value == "" {
+			continue
+		}
+		quantity, err := resource.ParseQuantity(field.value)
+		if err != nil || quantity.Sign() <= 0 {
+			return k, fmt.Errorf("%s: %q is not a positive quantity", field.name, field.value)
+		}
+		*field.quantity = quantity
+	}
+	return k, nil
+}
