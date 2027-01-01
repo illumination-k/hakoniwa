@@ -1,0 +1,58 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hakoniwa-server
+  namespace: hakoniwa-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hakoniwa-server
+  namespace: hakoniwa-sandboxes
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "delete", "get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hakoniwa-server
+  namespace: hakoniwa-sandboxes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hakoniwa-server
+subjects:
+  - kind: ServiceAccount
+    name: hakoniwa-server
+    namespace: hakoniwa-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hakoniwa-server
+  namespace: hakoniwa-system
+rules:
+  # RBAC cannot restrict creation by name.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["hakoniwa-server"]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hakoniwa-server
+  namespace: hakoniwa-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hakoniwa-server
+subjects:
+  - kind: ServiceAccount
+    name: hakoniwa-server
+    namespace: hakoniwa-system

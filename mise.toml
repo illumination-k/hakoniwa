@@ -81,6 +81,7 @@ run = "golangci-lint fmt"
 description = "Lint Go with go vet, golangci-lint, fmt check, and govulncheck"
 run = [
   "go vet ./...",
+  "go vet -tags e2e ./test/e2e/...",
   "golangci-lint run",
   "golangci-lint fmt --diff",
   "govulncheck ./...",
@@ -95,5 +96,5 @@ description = "Run Go lint and test tasks"
 depends = ["lint:golang", "test:golang"]
 
 [tasks.e2e]
-description = "Run the Kubernetes e2e smoke test (needs Docker, kubectl and a cluster such as kind)"
+description = "Run the Kubernetes e2e tests (needs Docker, kubectl, openssl and a kind cluster)"
 run = "test/e2e/run.sh"

@@ -1,15 +1,18 @@
-// Command hakoniwa is the entry point for Hakoniwa, a simple sandbox for
-// AI agents. The only thing Hakoniwa builds itself is the checkpoint layer:
-// ephemeral sessions whose workspace is snapshotted into generations on
-// object storage at turn boundaries. Isolation (Kata) and lifecycle
-// (kubernetes-sigs/agent-sandbox) are bought, not built.
+// Command hakoniwa is the command-line entry point for Hakoniwa, a simple
+// sandbox for AI agents: ephemeral sandboxes whose filesystem is checkpointed
+// into generations on object storage at turn boundaries. The logic lives in
+// the hakoniwa library; this binary only exposes it.
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 )
 
 // version is the Hakoniwa version. It is a variable so release builds can
@@ -19,11 +22,12 @@ var version = "dev"
 const usage = `Usage: hakoniwa <command>
 
 Hakoniwa is a simple sandbox for AI agents: ephemeral sessions with
-filesystem checkpoint generations. The design is still being written;
-this binary is a placeholder that only reports its version.
+filesystem checkpoint generations. This binary serves the Go library as a
+JSON API.
 
 Commands:
-  version    Print the Hakoniwa version
+  serve [-config file]    Run the API server on Kubernetes
+  version                 Print the Hakoniwa version
 `
 
 func main() {
@@ -50,10 +54,38 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version":
 		_, _ = fmt.Fprintln(stdout, versionString())
 		return 0
+	case "serve":
+		return runServe(rest[1:], stderr)
 	default:
 		_, _ = fmt.Fprintf(stderr, "hakoniwa: unknown command %q\n\n%s", rest[0], usage)
 		return 2
 	}
+}
+
+func runServe(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("hakoniwa serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	path := fs.String("config", "", "YAML file; "+envPrefix+"* variables take precedence")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(stderr, "hakoniwa serve: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	setUpLogging(stderr)
+	c, err := loadConfig(*path, os.LookupEnv)
+	if err != nil {
+		slog.Error("configuration", "error", err)
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	if err := serve(ctx, c); err != nil {
+		slog.Error("serve", "error", err)
+		return 1
+	}
+	return 0
 }
 
 func versionString() string {

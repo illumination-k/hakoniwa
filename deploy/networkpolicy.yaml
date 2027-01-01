@@ -1,0 +1,43 @@
+# What is not listed is denied, including other sandboxes, the Kubernetes API
+# and cloud metadata services (169.254.0.0/16). This needs a network plugin
+# that enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandboxes
+  namespace: hakoniwa-sandboxes
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: hakoniwa-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: hakoniwa-server
+      ports:
+        - protocol: TCP
+          port: 7071
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The object storage. REPLACE THIS: it is a documentation address, and
+    # checkpoints and restores fail until the real one is here.
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.0/24
+      ports:
+        - protocol: TCP
+          port: 443

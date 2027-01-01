@@ -1,0 +1,19 @@
+# All settings are described in cmd/hakoniwa/config.go. Secrets do not belong
+# here but in the Secret hakoniwa-server, as HAKONIWA_* variables.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hakoniwa-server
+  namespace: hakoniwa-system
+data:
+  config.yaml: |
+    # A name that no other installation has. The first start records it in the
+    # bucket, and from then on it cannot be changed. Random if not set.
+    # instance_id: ...
+    storage: s3
+    s3_bucket: hakoniwa
+    s3_region: us-east-1
+    sandbox_image: hakoniwa-sandbox:latest
+    agent_image: hakoniwa-agent:latest
+    # Without this, sandboxes share the kernel of the node.
+    runtime_class: kata

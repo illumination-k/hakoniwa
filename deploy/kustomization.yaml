@@ -1,0 +1,12 @@
+# kubectl apply -k deploy
+# Before that, adapt config.yaml and networkpolicy.yaml, point the images to
+# your registry and create the Secret hakoniwa-server; see README.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespaces.yaml
+  - rbac.yaml
+  - config.yaml
+  - deployment.yaml
+  - service.yaml
+  - networkpolicy.yaml

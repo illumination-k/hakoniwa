@@ -1,0 +1,28 @@
+# The deployment as in deploy/, plus object storage inside the cluster. run.sh
+# creates the Secrets and chooses the storage.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../deploy
+  - storage.yaml
+images:
+  - name: hakoniwa-server
+    newTag: e2e
+patches:
+  - path: config.yaml
+  - target:
+      kind: NetworkPolicy
+      name: sandboxes
+    patch: |
+      - op: replace
+        path: /spec/egress/1
+        value:
+          to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: hakoniwa-e2e
+          ports:
+            - protocol: TCP
+              port: 9000
+            - protocol: TCP
+              port: 10000

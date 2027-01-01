@@ -10,10 +10,24 @@ Follow the YAGNI, SOLID, DRY, and KISS principles in all code and documentation.
 Prioritize simplicity, readability, and maintainability over cleverness or optimization.
 Avoid premature optimization and over-engineering.
 
-Hakoniwa builds only the checkpoint layer itself (ephemeral sessions, filesystem
-checkpoint generations on object storage). Isolation (Kata) and sandbox lifecycle
-(kubernetes-sigs/agent-sandbox) are external and must stay orthogonal to the storage
-design. Do not grow a generic CRD or a general-purpose checkpoint engine.
+Hakoniwa is a Go library (ephemeral sandboxes plus filesystem checkpoint generations on
+object storage) with a thin server on top. It assumes Kubernetes and S3-compatible storage,
+nothing cloud-specific. Sandboxes are plain Pods; isolation is Kata, selected by
+RuntimeClass, and must stay orthogonal to the storage design. Do not grow a CRD, a
+database dependency or a general-purpose checkpoint engine.
+
+## Architecture
+
+- The root package holds the contracts and the core logic. It imports only the standard
+  library: client-go and cloud SDKs stay in the implementation packages.
+- Only `StateStore`, `ObjectStore` and `Runtime` (`interfaces.go`) are replaceable. Do not
+  add extension points for anything else.
+- Every durable write is the conditional creation of a new object. Never overwrite one.
+- Storage backends must pass `internal/storetest`. Do not skip or weaken a case to make a
+  backend pass; see README.md for running it against real storage. The only exception is a
+  skip that follows from a recorded design decision about a limitation of the service
+  itself and states the reason (`storetest.RunUnbound`).
+- The design is in `docs/DESIGN.md`.
 
 ## Development Process
 

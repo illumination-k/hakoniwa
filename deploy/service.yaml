@@ -1,0 +1,14 @@
+# Plain HTTP. API keys must not travel unencrypted, so terminate TLS in front
+# of this if it is used from outside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: hakoniwa-server
+  namespace: hakoniwa-system
+spec:
+  selector:
+    app.kubernetes.io/name: hakoniwa-server
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

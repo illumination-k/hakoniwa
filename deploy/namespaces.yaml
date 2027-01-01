@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hakoniwa-system
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+# Only for sandboxes of one Hakoniwa installation.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: hakoniwa-sandboxes
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hakoniwa-server
+  namespace: hakoniwa-system
+data:
+  config.yaml: |
+    s3_bucket: hakoniwa
+    s3_region: us-east-1
+    s3_endpoint: http://rustfs.hakoniwa-e2e.svc.cluster.local:9000
+    s3_path_style: true
+    azure_container_url: http://azurite.hakoniwa-e2e.svc.cluster.local:10000/hakoniwa/hakoniwa
+    azure_account_name: hakoniwa
+    sandbox_image: hakoniwa-sandbox:e2e
+    agent_image: hakoniwa-agent:e2e
+    # A restore needs room for two sandboxes on a small node.
+    sandbox_cpu: 250m
+    sandbox_memory: 256Mi
+    # So that tests need not wait long.
+    min_idle_timeout_seconds: 5
+    sweep_interval_seconds: 2

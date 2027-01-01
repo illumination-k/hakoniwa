@@ -19,10 +19,8 @@ concurrency:
 
 jobs:
   ci:
-    # Go toolchain comes from mise and freshly generated repos build quickly,
-    # so the cheaper 1-vCPU slim image is enough. Switch back to ubuntu-latest
-    # if builds grow compute-heavy enough to outweigh the lower rate.
-    runs-on: ubuntu-slim
+    # Building and linting client-go is too much for the 1-vCPU slim image.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -42,6 +40,7 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
+            ~/.cache/golangci-lint
           key: "${{ runner.os }}-go-${{ hashFiles('go.sum') }}"
           restore-keys: "${{ runner.os }}-go-"
 

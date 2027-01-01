@@ -1,0 +1,110 @@
+metadata:
+  annotations:
+    hakoniwa.io/epoch: "3"
+    hakoniwa.io/namespace: acme
+  labels:
+    hakoniwa.io/instance: test
+    hakoniwa.io/session-key: 24273fad4cf71c355a2a064ff852cb6f
+  name: hk-24273fad4cf71c355a2a064ff852cb6f-e3
+spec:
+  activeDeadlineSeconds: 90000
+  automountServiceAccountToken: false
+  containers:
+    - command:
+        - /hk/bin/hk-agent
+      env:
+        - name: HOME
+          value: /workspace
+        - name: LANG
+          value: C.UTF-8
+        - name: PRICE
+          value: $$5 $$(HK_POD_TOKEN)
+        - name: HK_LISTEN_ADDR
+          value: :7071
+        - name: HK_POD_TOKEN
+          value: test-token
+        - name: HK_SESSION_KEY
+          value: 24273fad4cf71c355a2a064ff852cb6f
+        - name: HK_EPOCH
+          value: "3"
+        - name: HK_WORKSPACE_DIR
+          value: /workspace
+        - name: HK_TMP_DIR
+          value: /tmp
+        - name: HK_ARCHIVE_DIR
+          value: /hk/archive
+      image: sandbox:test
+      name: sandbox
+      ports:
+        - containerPort: 7071
+          name: agent
+      resources:
+        limits:
+          cpu: "2"
+          memory: 4Gi
+        requests:
+          cpu: "2"
+          memory: 4Gi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+        readOnlyRootFilesystem: true
+      volumeMounts:
+        - mountPath: /hk/bin
+          name: agent
+          readOnly: true
+        - mountPath: /workspace
+          name: workspace
+        - mountPath: /tmp
+          name: tmp
+        - mountPath: /hk/archive
+          name: archive
+  enableServiceLinks: false
+  initContainers:
+    - command:
+        - /hk-agent
+        - install
+        - /hk/bin/hk-agent
+      image: agent:test
+      name: install-agent
+      resources:
+        limits:
+          cpu: "2"
+          memory: 4Gi
+        requests:
+          cpu: "2"
+          memory: 4Gi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+        readOnlyRootFilesystem: true
+      volumeMounts:
+        - mountPath: /hk/bin
+          name: agent
+  restartPolicy: Never
+  securityContext:
+    fsGroup: 1000
+    runAsGroup: 1000
+    runAsNonRoot: true
+    runAsUser: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  terminationGracePeriodSeconds: 5
+  volumes:
+    - emptyDir:
+        sizeLimit: 64Mi
+      name: agent
+    - emptyDir:
+        sizeLimit: 10Gi
+      name: workspace
+    - emptyDir:
+        sizeLimit: 1Gi
+      name: tmp
+    - emptyDir:
+        sizeLimit: 3Gi
+      name: archive
+status: {}
