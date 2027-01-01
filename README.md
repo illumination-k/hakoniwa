@@ -23,13 +23,13 @@ a generation (restore is same-session rollback only).
 
 The Go and GitHub Actions setup mirrors
 [mutrim](https://github.com/illumination-k/mutrim): toolchain and tasks are
-managed by [mise](https://mise.jdx.dev/), split by `MISE_ENV` into
-`mise.base.toml` (formatting, pre-commit, GitHub Actions lint) and
-`mise.golang.toml` (Go build / lint / test).
+managed by [mise](https://mise.jdx.dev/) in a single `mise.toml`: base tasks
+(formatting, pre-commit, GitHub Actions lint) and Go tasks (build / lint /
+test) live side by side as `*:base`, `*:gha` and `*:golang` task families.
 
 ```bash
 mise install
-mise run ci    # fmt/lint/test across the base and golang task sets
+mise run ci    # fmt/lint/test across all task families
 go run ./cmd/hakoniwa version
 ```
 

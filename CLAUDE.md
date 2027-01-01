@@ -17,9 +17,9 @@ design. Do not grow a generic CRD or a general-purpose checkpoint engine.
 
 ## Development Process
 
-Run `mise install` first to install the toolchain and project tools. Task files are
-selected by `MISE_ENV` (`base`, `golang`), defined in `mise.base.toml` and
-`mise.golang.toml`, and aggregated by `.mise.toml`.
+Run `mise install` first to install the toolchain and project tools. Everything is
+defined in the single `mise.toml`: tools plus the `*:base`, `*:gha` and `*:golang`
+task families, with `fmt` / `lint` / `test` / `ci` aggregators on top.
 
 At the end of a session, run `mise run ci` and make sure it passes. Use the narrower
 tasks while iterating:
