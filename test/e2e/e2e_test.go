@@ -4,7 +4,6 @@
 package e2e
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -34,7 +33,7 @@ const (
 
 var (
 	serverURL  string
-	disconnect context.CancelFunc
+	disconnect func()
 	cluster    kubernetes.Interface
 )
 
@@ -70,34 +69,52 @@ func connect() (err error) {
 	if disconnect != nil {
 		disconnect()
 	}
-	var ctx context.Context
-	ctx, disconnect = context.WithCancel(context.Background())
-	serverURL, err = forward(ctx)
+	serverURL, disconnect, err = forward()
 	return err
 }
 
-var forwarding = regexp.MustCompile(`^Forwarding from (127\.0\.0\.1:\d+) `)
+var forwarding = regexp.MustCompile(`Forwarding from (127\.0\.0\.1:\d+) `)
 
-// forward makes the server reachable until ctx ends and returns its URL.
-func forward(ctx context.Context) (string, error) {
-	cmd := exec.CommandContext(ctx, "kubectl", "port-forward", "-n", "hakoniwa-system", "service/hakoniwa-server", ":8080")
-	cmd.Stderr = os.Stderr
-	stdout, err := cmd.StdoutPipe()
+// forward makes the server reachable and returns its URL and a stop
+// function. kubectl writes to a file, not to this process's output: a
+// child that inherits the test binary's stdout or stderr keeps `go test`
+// waiting for I/O long after the tests have passed. stop kills kubectl
+// and waits for it, so nothing outlives the test binary.
+func forward() (string, func(), error) {
+	log, err := os.CreateTemp("", "hakoniwa-port-forward-*.log")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, "kubectl", "port-forward", "-n", "hakoniwa-system", "service/hakoniwa-server", ":8080") //nolint:gosec // arguments are constants
+	cmd.Stdout = log
+	cmd.Stderr = log
 	if err := cmd.Start(); err != nil {
-		return "", err
+		cancel()
+		_ = log.Close()
+		return "", nil, err
 	}
-	lines := bufio.NewScanner(stdout)
-	for lines.Scan() {
-		if match := forwarding.FindStringSubmatch(lines.Text()); match != nil {
-			// It writes a line for each connection and must not block.
-			go func() { _, _ = io.Copy(io.Discard, stdout) }()
-			return "http://" + match[1], nil
+	stop := func() {
+		cancel()
+		_ = cmd.Wait()
+		_ = log.Close()
+		_ = os.Remove(log.Name())
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		content, err := os.ReadFile(log.Name())
+		if err == nil {
+			if match := forwarding.FindSubmatch(content); match != nil {
+				return "http://" + string(match[1]), stop, nil
+			}
 		}
+		if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return "", fmt.Errorf("kubectl port-forward ended: %w", cmd.Wait())
+	stop()
+	return "", nil, fmt.Errorf("kubectl port-forward did not start; see %s", log.Name())
 }
 
 // session is a session of the test, destroyed at its end.
