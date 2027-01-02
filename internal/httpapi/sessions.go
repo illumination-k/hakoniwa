@@ -300,7 +300,7 @@ func generations(c *call) (*response, error) {
 			ParentGen: m.ParentGen,
 			Kind:      m.Kind,
 			Label:     m.Label,
-			Bytes:     m.Archive.Bytes,
+			Bytes:     m.Bytes(),
 			FileCount: m.Content.FileCount,
 			CreatedAt: m.CreatedAt,
 		})

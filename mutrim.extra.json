@@ -178,5 +178,82 @@
     "original": "f.writeOldest()",
     "replacement": "func() error { _ = f.writeOldest(); return nil }()",
     "description": "a frame that could not be written is missing in the archive without an error"
+  },
+  {
+    "file": "checkpoint.go",
+    "func": "(*session).deleteGeneration",
+    "original": "remaining.uses(chunk.Path)",
+    "replacement": "len(remaining.manifests) < 0 && chunk.Path == \"\"",
+    "description": "deleting a generation takes away chunks that others need"
+  },
+  {
+    "file": "checkpoint.go",
+    "func": "(*session).evictable",
+    "original": "users[chunk.Path] == 1",
+    "replacement": "users[chunk.Path] > 0",
+    "description": "what generations share counts several times, so they are evicted too early"
+  },
+  {
+    "file": "checkpoint.go",
+    "func": "(*session).evictable",
+    "original": "users[chunk.Path] == 0",
+    "replacement": "users[chunk.Path] >= 0",
+    "description": "eviction stops early, as if it freed what other generations still have"
+  },
+  {
+    "file": "checkpoint.go",
+    "func": "(*Manifest).stack",
+    "original": "prepared.Keep < 0 || prepared.Keep > len(base)",
+    "replacement": "false",
+    "description": "a lying agent makes the server panic"
+  },
+  {
+    "file": "checkpoint.go",
+    "func": "(*session).verifyUpload",
+    "original": "info.Size != chunk.Bytes",
+    "replacement": "false",
+    "description": "a chunk that was not stored completely is committed"
+  },
+  {
+    "file": "sweeper.go",
+    "func": "(*session).collectGarbage",
+    "original": "latest.uses(name)",
+    "replacement": "latest.rec != nil && name == \"\"",
+    "description": "chunks that are in use are collected as garbage"
+  },
+  {
+    "file": "internal/agent/checkpoint.go",
+    "func": "(*Agent).snapshotOf",
+    "original": "a.prepared.opID == headOpID",
+    "replacement": "a.prepared.opID != \"\"",
+    "description": "a checkpoint that was never committed counts as saved, and its changes are lost"
+  },
+  {
+    "file": "internal/agent/checkpoint.go",
+    "func": "(*Agent).snapshotOf",
+    "original": "a.saved.opID != headOpID",
+    "replacement": "false",
+    "description": "changes are compared with another generation than the head"
+  },
+  {
+    "file": "internal/agent/checkpoint.go",
+    "func": "(*Agent).commitUpload",
+    "original": "staged.uploaded++",
+    "replacement": "",
+    "description": "a repeated upload sends chunks again that the storage refuses to overwrite"
+  },
+  {
+    "file": "internal/agent/transfer.go",
+    "func": "(*layerReader).next",
+    "original": "hex.EncodeToString(l.hash.Sum(nil)) != chunk.SHA256",
+    "replacement": "hex.EncodeToString(l.hash.Sum(nil)) == \"\"",
+    "description": "a damaged chunk is restored without an error"
+  },
+  {
+    "file": "internal/agent/transfer.go",
+    "func": "(*layerReader).next",
+    "original": "l.read != chunk.Bytes",
+    "replacement": "false",
+    "description": "a chunk of another size than announced is accepted"
   }
 ]

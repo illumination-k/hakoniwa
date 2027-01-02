@@ -68,7 +68,7 @@ func TestUnchangedCheckpoint(t *testing.T) {
 	if r := e.checkpoint(1); !r.Unchanged {
 		t.Errorf("after reading only: %+v", r)
 	}
-	if n := e.objects(".tar.zst"); n != 1 {
+	if n := e.chunks(); n != 1 {
 		t.Errorf("%d archives, want 1", n)
 	}
 }
@@ -373,13 +373,113 @@ func TestOperationOutlivesItsCaller(t *testing.T) {
 		_, err := e.Checkpoint(ctx, ns, id, hakoniwa.CheckpointRequest{})
 		errs <- err
 	}()
-	e.waitFor("the archive", func() bool { return e.objects(".tar.zst") == 1 })
+	e.waitFor("the archive", func() bool { return e.chunks() == 1 })
 	cancel()
 	wantErr(t, <-errs, context.Canceled)
 	close(block)
 	e.waitFor("the checkpoint", func() bool { return e.get().CurrentOp == nil })
 	if s := e.get(); s.HeadGen != 1 || s.LastOp.Status != hakoniwa.OpSucceeded {
 		t.Errorf("session = %+v", s)
+	}
+}
+
+// large is a command whose file is too large to be stored again for every small
+// change.
+const large = "head -c 3000000 /dev/urandom > large; "
+
+// wantLayers checks how many layers a generation has, and how many of them are
+// those of another one.
+func wantLayers(t *testing.T, m, other hakoniwa.Manifest, want, shared int) {
+	t.Helper()
+	got := 0
+	for got < min(len(m.Layers), len(other.Layers)) && slices.Equal(m.Layers[got].Chunks, other.Layers[got].Chunks) {
+		got++
+	}
+	if len(m.Layers) != want || got != shared {
+		t.Errorf("generation %d has %d layers, %d of them from %d, want %d and %d", m.Gen, len(m.Layers), got, other.Gen, want, shared)
+	}
+}
+
+func TestCheckpointStoresChangesOnly(t *testing.T) {
+	t.Parallel()
+	e := newLimitedEnv(t, hakoniwa.Limits{Generations: 2})
+	e.runtime.ChunkBytes = 1_000_000
+	e.create()
+	e.run(large + "echo one > file")
+	e.checkpoint(1)
+	before := e.chunks()
+	if before != 4 {
+		t.Errorf("%d chunks, want 4", before)
+	}
+
+	// What the agent knows about the workspace survives a restart...
+	e.restart()
+	e.run("echo two > file")
+	e.checkpoint(2)
+	gens := e.wantGens(2, 1)
+	wantLayers(t, gens[0], gens[1], 2, 1)
+	if n := e.chunks(); n != before+1 {
+		t.Errorf("%d chunks, want one more than %d", n, before)
+	}
+	if gens[0].Bytes() <= gens[1].Bytes() {
+		t.Errorf("generation 2 has %d bytes, want more than the %d it shares", gens[0].Bytes(), gens[1].Bytes())
+	}
+
+	// ...a checkpoint that failed, and one whose response was lost.
+	e.run("echo lost > other")
+	e.faults.fail(callHead, false)
+	_, err := e.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{})
+	wantErr(t, err, errInjected)
+	e.run("echo three > file")
+	e.faults.fail(callCommit, true)
+	_, err = e.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{})
+	wantErr(t, err, errInjected)
+	e.run("echo four > file")
+	if r := e.checkpoint(4); !slices.Equal(r.Evicted, []int64{1, 2}) {
+		t.Errorf("evicted %v, want 1 and 2", r.Evicted)
+	}
+	gens = e.wantGens(4, 3)
+	wantLayers(t, gens[0], gens[1], 2, 1)
+
+	// The layer that the evicted generations had, too, is still there. A restored
+	// sandbox goes on from it.
+	_, err = e.Restore(t.Context(), ns, id, hakoniwa.RestoreRequest{Gen: 3})
+	must(t, err)
+	e.wantOutput("cat file other; wc -c < large | tr -d ' '", "three\nlost\n3000000\n")
+	e.run("rm other")
+	e.checkpoint(5)
+	gens = e.wantGens(5, 4)
+	wantLayers(t, gens[0], gens[1], 2, 1)
+	_, err = e.Restore(t.Context(), ns, id, hakoniwa.RestoreRequest{Gen: 5})
+	must(t, err)
+	e.wantOutput("ls", "file\nlarge\n")
+
+	must(t, e.Destroy(t.Context(), ns, id, 0))
+	if n := e.objects(""); n != 0 {
+		t.Errorf("%d objects are left", n)
+	}
+}
+
+// What generations share counts once, and deleting one of them does not free it.
+func TestEvictionCountsSharedLayersOnce(t *testing.T) {
+	t.Parallel()
+	e := newLimitedEnv(t, hakoniwa.Limits{GenerationBytes: 3_450_000})
+	e.create()
+	e.run(large)
+	e.checkpoint(1)
+	change := func(gen int64) []int64 {
+		t.Helper()
+		// Always replaces the layer above the large one.
+		e.run("head -c 100000 /dev/urandom > file")
+		return e.checkpoint(gen).Evicted
+	}
+	for gen := int64(2); gen <= 5; gen++ {
+		if got := change(gen); got != nil {
+			t.Errorf("generation %d: evicted %v, want none", gen, got)
+		}
+	}
+	if got := change(6); !slices.Equal(got, []int64{1, 2}) {
+		t.Errorf("evicted %v, want 1, which frees nothing, and 2", got)
 	}
 }
 
@@ -415,7 +515,7 @@ func TestEviction(t *testing.T) {
 		t.Errorf("evicted %v, want 3", got)
 	}
 	e.wantGens(6, 5, 1)
-	if n := e.objects(".tar.zst"); n != 3 {
+	if n := e.chunks(); n != 3 {
 		t.Errorf("%d archives, want 3", n)
 	}
 	_, err = e.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{Label: strings.Repeat("あ", 65)})
@@ -443,10 +543,10 @@ func TestEvictionByBytesAndItsFailures(t *testing.T) {
 		t.Errorf("evicted %v, want 1 and 2", r.Evicted)
 	}
 	// A generation whose archive cannot be deleted is gone nevertheless.
-	e.faults.fail(callDeleteArchive, false)
+	e.faults.fail(callDeleteChunk, false)
 	change(5)
 	e.wantGens(5, 4)
-	if n := e.objects(".tar.zst"); n != 3 {
+	if n := e.chunks(); n != 3 {
 		t.Errorf("%d archives, want 3", n)
 	}
 
@@ -486,14 +586,20 @@ func TestWorkspaceFilesLimit(t *testing.T) {
 func TestCorruptGeneration(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
+	e.runtime.ChunkBytes = 50
 	e.create()
 	e.run("echo one > file")
 	e.checkpoint(1)
 	m := e.wantGens(1)[0]
-	key := hakoniwa.SessionPrefix(ns, id) + m.Archive.Path
+	chunks := m.Layers[0].Chunks
+	if len(chunks) < 2 {
+		t.Fatalf("there are %d chunks, too few for this test", len(chunks))
+	}
+	last := chunks[len(chunks)-1]
+	key := hakoniwa.SessionPrefix(ns, id) + last.Path
 	must(t, errors.Join(
 		e.store.Delete(t.Context(), key),
-		e.store.Create(t.Context(), key, make([]byte, m.Archive.Bytes)),
+		e.store.Create(t.Context(), key, make([]byte, last.Bytes)),
 	))
 	_, err := e.Restore(t.Context(), ns, id, hakoniwa.RestoreRequest{Gen: 1})
 	wantErr(t, err, hakoniwa.ErrGenerationCorrupt)

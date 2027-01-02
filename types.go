@@ -1,6 +1,7 @@
 package hakoniwa
 
 import (
+	"iter"
 	"net/http"
 	"time"
 )
@@ -75,23 +76,54 @@ const (
 // Manifest is the commit record of a generation: the generation exists if and
 // only if its manifest does.
 type Manifest struct {
-	Format      string          `json:"format"`
-	Namespace   string          `json:"namespace"`
-	SessionID   string          `json:"session_id"`
-	Incarnation string          `json:"incarnation"`
-	Gen         int64           `json:"gen"`
-	ParentGen   int64           `json:"parent_gen"`
-	Epoch       int64           `json:"epoch"`
-	OpID        string          `json:"op_id"`
-	Kind        GenerationKind  `json:"kind"`
-	Label       *string         `json:"label"`
-	Archive     ArchiveInfo     `json:"archive"`
-	Content     ManifestContent `json:"content"`
-	CreatedAt   time.Time       `json:"created_at"`
+	Format      string         `json:"format"`
+	Namespace   string         `json:"namespace"`
+	SessionID   string         `json:"session_id"`
+	Incarnation string         `json:"incarnation"`
+	Gen         int64          `json:"gen"`
+	ParentGen   int64          `json:"parent_gen"`
+	Epoch       int64          `json:"epoch"`
+	OpID        string         `json:"op_id"`
+	Kind        GenerationKind `json:"kind"`
+	Label       *string        `json:"label"`
+	// Layers are all that a restore needs, oldest first. Each has what changed
+	// since the ones below. Generations share layers, but do not refer to each
+	// other.
+	Layers    []Layer         `json:"layers"`
+	Content   ManifestContent `json:"content"`
+	CreatedAt time.Time       `json:"created_at"`
 }
 
-// ArchiveInfo locates and identifies a generation's archive.
-type ArchiveInfo struct {
+// Bytes returns the size of all layers, including those that other generations
+// have, too.
+func (m *Manifest) Bytes() int64 {
+	var size int64
+	for chunk := range m.chunks() {
+		size += chunk.Bytes
+	}
+	return size
+}
+
+func (m *Manifest) chunks() iter.Seq[Chunk] {
+	return func(yield func(Chunk) bool) {
+		for _, layer := range m.Layers {
+			for _, chunk := range layer.Chunks {
+				if !yield(chunk) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// Layer is an archive, as made by package archive.
+type Layer struct {
+	// Chunks are the archive when put together in this order.
+	Chunks []Chunk `json:"chunks"`
+}
+
+// Chunk locates and identifies an object with a part of a layer.
+type Chunk struct {
 	// Path is relative to SessionPrefix.
 	Path string `json:"path"`
 	// SHA256 is lowercase hex.
@@ -99,7 +131,7 @@ type ArchiveInfo struct {
 	Bytes  int64  `json:"bytes"`
 }
 
-// ManifestContent summarizes what an archive contains.
+// ManifestContent summarizes what a generation contains.
 type ManifestContent struct {
 	Roots           []string `json:"roots"`
 	FileCount       int64    `json:"file_count"`

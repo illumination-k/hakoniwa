@@ -177,6 +177,12 @@ func (e *env) objects(contains string) int {
 	return n
 }
 
+// chunks counts the stored chunks, whether or not they are in use.
+func (e *env) chunks() int {
+	e.t.Helper()
+	return e.objects("-op")
+}
+
 // record appends a state record behind the Manager's back.
 func (e *env) record(update func(*hakoniwa.SessionRecord)) {
 	e.t.Helper()
@@ -264,7 +270,7 @@ func foreignManifest(session string) *hakoniwa.Manifest {
 	return &hakoniwa.Manifest{
 		Namespace: ns, SessionID: session, Incarnation: "0198c2a0-0000-7000-8000-000000000002",
 		Gen: 1, Epoch: 1, OpID: foreignOpID, Kind: hakoniwa.KindManual,
-		Archive:   hakoniwa.ArchiveInfo{Path: hakoniwa.ArchivePath(1, foreignOpID), SHA256: strings.Repeat("0", 64), Bytes: 1},
+		Layers:    []hakoniwa.Layer{{Chunks: []hakoniwa.Chunk{{Path: hakoniwa.ChunkPath(1, foreignOpID, 0), SHA256: strings.Repeat("0", 64), Bytes: 1}}}},
 		CreatedAt: time.Unix(0, 0),
 	}
 }

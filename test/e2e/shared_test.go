@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -84,7 +85,7 @@ func (s *session) layer1(script string) {
 	})
 }
 
-// archived returns what the archive of a generation in object storage contains.
+// archived returns what a generation in object storage contains.
 func (s *session) archived(gen int64) []string {
 	s.t.Helper()
 	store := openStore(s.t)
@@ -94,10 +95,19 @@ func (s *session) archived(gen int64) []string {
 	if i < 0 {
 		s.t.Fatalf("there is no generation %d", gen)
 	}
-	content, err := store.Get(s.t.Context(), hakoniwa.SessionPrefix(namespace, s.id)+manifests[i].Archive.Path)
-	must(s.t, err)
+	layers := make([]io.Reader, 0, len(manifests[i].Layers))
+	for _, layer := range manifests[i].Layers {
+		var content bytes.Buffer
+		for _, chunk := range layer.Chunks {
+			part, err := store.Get(s.t.Context(), hakoniwa.SessionPrefix(namespace, s.id)+chunk.Path)
+			must(s.t, err)
+			content.Write(part)
+		}
+		layers = append(layers, &content)
+	}
 	dir := s.t.TempDir()
-	must(s.t, archive.Extract(s.t.Context(), bytes.NewReader(content), dir, archive.Options{}))
+	_, err = archive.ExtractLayers(s.t.Context(), layers, dir, archive.Options{})
+	must(s.t, err)
 	var entries []string
 	// This does not follow symlinks.
 	must(s.t, filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {

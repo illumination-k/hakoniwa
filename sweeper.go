@@ -177,11 +177,11 @@ func (s *session) expired() bool {
 		s.rec.Phase == PhaseDestroyed && until != nil && !s.m.config.Now().Before(*until)
 }
 
-// collectGarbage deletes superseded state records and archives without a
+// collectGarbage deletes superseded state records and chunks without a
 // manifest. The session may be used meanwhile, so what is garbage is decided
-// for each object right before it is deleted. An archive that is unused at a
-// moment without an operation or a pending write stays so, because every
-// operation uses a new name.
+// for each object right before it is deleted. A chunk that is unused at a moment
+// without an operation or a pending write stays so, because every operation uses
+// new names, and takes over only chunks that are in use.
 func (s *session) collectGarbage(ctx context.Context) error {
 	config := &s.m.config
 	prefix := SessionPrefix(s.name.namespace, s.name.id)
@@ -199,7 +199,7 @@ func (s *session) collectGarbage(ctx context.Context) error {
 			oldRevs[rev] = age > revisionRetention
 			continue
 		}
-		if archive, _ := path.Match("gens/*.tar.zst", name); !archive || age <= archiveGrace {
+		if chunk, _ := path.Match(chunkPattern, name); !chunk || age <= chunkGrace {
 			continue
 		}
 		latest, idle, err := s.settled(ctx)
@@ -215,7 +215,7 @@ func (s *session) collectGarbage(ctx context.Context) error {
 			}
 		}
 		if err := config.Objects.Delete(ctx, object.Key); err != nil {
-			errs = append(errs, fmt.Errorf("hakoniwa: delete archive: %w", err))
+			errs = append(errs, fmt.Errorf("hakoniwa: delete chunk: %w", err))
 		}
 	}
 	return errors.Join(append(errs, s.deleteRevisions(ctx, oldRevs))...)
@@ -230,9 +230,16 @@ func (s *session) settled(ctx context.Context) (latest contents, idle bool, err 
 	return s.contents, s.op == nil, nil
 }
 
-// uses tells whether a generation has its archive at path.
+// uses tells whether a generation has a chunk at path.
 func (c contents) uses(path string) bool {
-	return slices.ContainsFunc(c.manifests, func(m *Manifest) bool { return m.Archive.Path == path })
+	return slices.ContainsFunc(c.manifests, func(m *Manifest) bool {
+		for chunk := range m.chunks() {
+			if chunk.Path == path {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // checkNoGenerations is for sessions without a state record, whose manifests

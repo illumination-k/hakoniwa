@@ -46,7 +46,7 @@ func manifest(gen int64) *hakoniwa.Manifest {
 	return &hakoniwa.Manifest{
 		Namespace: "acme", SessionID: "s1", Incarnation: incarnation,
 		Gen: gen, ParentGen: gen - 1, Epoch: 1, OpID: opID, Kind: hakoniwa.KindManual,
-		Archive:   hakoniwa.ArchiveInfo{Path: hakoniwa.ArchivePath(gen, opID), SHA256: strings.Repeat("0", 64), Bytes: 7},
+		Layers:    []hakoniwa.Layer{{Chunks: []hakoniwa.Chunk{{Path: hakoniwa.ChunkPath(gen, opID, 0), SHA256: strings.Repeat("0", 64), Bytes: 7}}}},
 		CreatedAt: createdAt,
 	}
 }
@@ -99,7 +99,7 @@ func TestCommitGenerationRejectsBadManifests(t *testing.T) {
 	store := newStore(t)
 	states := objstate.New(store)
 	tests := map[string]func(*hakoniwa.Manifest){
-		"invalid":         func(m *hakoniwa.Manifest) { m.Archive.SHA256 = "" },
+		"invalid":         func(m *hakoniwa.Manifest) { m.Layers = nil },
 		"other session":   func(m *hakoniwa.Manifest) { m.SessionID = "s2" },
 		"other namespace": func(m *hakoniwa.Manifest) { m.Namespace = "other" },
 	}
@@ -334,7 +334,7 @@ func TestDeletionOrder(t *testing.T) {
 			for n := int64(1); n <= 3; n++ {
 				err := errors.Join(
 					states.AppendState(ctx, "acme", "s1", record(n)),
-					log.Create(ctx, prefix+hakoniwa.ArchivePath(n, opID), []byte("archive")),
+					log.Create(ctx, prefix+hakoniwa.ChunkPath(n, opID, 0), []byte("archive")),
 					states.CommitGeneration(ctx, "acme", "s1", manifest(n)),
 				)
 				if err != nil {
@@ -353,7 +353,7 @@ func TestDeletionOrder(t *testing.T) {
 			}
 			// The archives are left to the caller.
 			for n := int64(1); n <= 3; n++ {
-				if _, err := log.Get(ctx, prefix+hakoniwa.ArchivePath(n, opID)); err != nil {
+				if _, err := log.Get(ctx, prefix+hakoniwa.ChunkPath(n, opID, 0)); err != nil {
 					t.Error(err)
 				}
 			}
@@ -363,7 +363,7 @@ func TestDeletionOrder(t *testing.T) {
 
 func TestArchiveWithoutManifestIsNoGeneration(t *testing.T) {
 	store := newStore(t)
-	key := hakoniwa.SessionPrefix("acme", "s1") + hakoniwa.ArchivePath(99, opID)
+	key := hakoniwa.SessionPrefix("acme", "s1") + hakoniwa.ChunkPath(99, opID, 0)
 	if err := store.Create(t.Context(), key, []byte("x")); err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package hakoniwa_test
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"testing"
 	"time"
 
@@ -110,7 +111,7 @@ func TestRetryAfterFault(t *testing.T) {
 		},
 		{
 			name:  "purge",
-			calls: []string{callEnd, callDelete, callDeleteArchive, callDeleteSession},
+			calls: []string{callEnd, callDelete, callDeleteChunk, callDeleteSession},
 			setup: func(e *env) {
 				e.create()
 				e.run("echo one > file")
@@ -317,15 +318,57 @@ func TestLyingAgentDoesNotBlockSession(t *testing.T) {
 	e := newEnv(t)
 	e.create()
 	e.run("echo one > file")
-	e.faults.lying.Store(true)
-	if _, err := e.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{}); err == nil {
-		t.Fatal("the checkpoint succeeded")
+	for pattern, say := range map[string]string{
+		`"file_count":[0-9]+`: `"file_count":-1`,
+		`"keep":0`:            `"keep":1`,
+		`"keep":0,`:           `"keep":-1,`,
+		`"chunks":\[.*?\]`:    `"chunks":[]`,
+		`"bytes":[0-9]+`:      `"bytes":0`,
+	} {
+		e.faults.lie.Store(&lie{regexp.MustCompile(pattern), say})
+		if _, err := e.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{}); err == nil {
+			t.Fatalf("%s: the checkpoint succeeded", say)
+		}
+		if got := e.chunks(); got != 0 {
+			t.Errorf("%s: %d chunks were uploaded", say, got)
+		}
 	}
-	if got := e.objects(".tar.zst"); got != 0 {
-		t.Errorf("%d archives were uploaded", got)
-	}
-	e.faults.lying.Store(false)
+	e.faults.lie.Store(nil)
 	e.checkpoint(1)
+}
+
+// What is stored is checked before it becomes part of a generation.
+func TestWrongUploadIsNotCommitted(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		unverified bool // by the storage
+		stored     func(chunk []byte) []byte
+	}{
+		"incomplete": {true, func(chunk []byte) []byte { return chunk[1:] }},
+		"different":  {false, func(chunk []byte) []byte { return make([]byte, len(chunk)) }},
+	} {
+		e := newEnv(t)
+		e.store.AcceptAnyUpload = tt.unverified
+		e.runtime.ChunkBytes = 100
+		e.create()
+		e.run("echo one > file")
+		e.faults.hook(callHead, func() {
+			objects, err := e.store.List(t.Context(), hakoniwa.SessionPrefix(ns, id)+"gens/")
+			must(t, err)
+			if len(objects) < 2 {
+				t.Fatalf("there are %d chunks, too few for this test", len(objects))
+			}
+			last := objects[len(objects)-1].Key
+			content, err := e.store.Get(t.Context(), last)
+			must(t, errors.Join(err, e.store.Delete(t.Context(), last), e.store.Create(t.Context(), last, tt.stored(content))))
+			e.faults.hook(callHead, func() {})
+		})
+		if r, err := e.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{}); err == nil {
+			t.Errorf("%s: checkpoint = %+v", name, r)
+		}
+		e.wantGens()
+		e.checkpoint(1)
+	}
 }
 
 func TestStop(t *testing.T) {

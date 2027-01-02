@@ -36,19 +36,19 @@ type StateStore interface {
 	// tells the age of records by listing SessionPrefix in the ObjectStore, so a
 	// store that keeps them elsewhere has to expire old ones by itself.
 	DeleteRevisions(ctx context.Context, namespace, id string, beforeRev int64) error
-	// DeleteGeneration removes the manifest only. The caller reads
-	// Manifest.Archive.Path beforehand and deletes the archive afterwards
-	// through ObjectStore, so a committed generation never lacks its archive.
+	// DeleteGeneration removes the manifest only. The caller then deletes the
+	// chunks that no other generation has through ObjectStore, so a committed
+	// generation never lacks any.
 	// Deleting a missing generation succeeds.
 	DeleteGeneration(ctx context.Context, namespace, id string, gen int64) error
 	// DeleteSession removes the manifests and state records of a session, but
-	// not its archives: the caller deletes those beforehand through
+	// not its chunks: the caller deletes those beforehand through
 	// ObjectStore. The latest state record goes last so that an interrupted
 	// deletion can be resumed. Deleting a missing session succeeds.
 	DeleteSession(ctx context.Context, namespace, id string) error
 }
 
-// ObjectStore holds generation archives.
+// ObjectStore holds the chunks of the layers that generations consist of.
 type ObjectStore interface {
 	// PresignPut authorizes uploading exactly the content identified by sha256
 	// and size to key. The storage should reject anything else. A store that

@@ -93,17 +93,17 @@ func (s *session) purge(ctx context.Context) error {
 	config := &s.m.config
 	objects, err := config.Objects.List(ctx, SessionPrefix(s.name.namespace, s.name.id))
 	if err != nil {
-		return fmt.Errorf("hakoniwa: list archives: %w", err)
+		return fmt.Errorf("hakoniwa: list chunks: %w", err)
 	}
 	for _, object := range objects {
 		// Manifests and state records may be in the same bucket, but they are
-		// the business of the StateStore. The rest are archives, including
+		// the business of the StateStore. The rest are chunks, including
 		// those that never became a generation.
 		if strings.HasSuffix(object.Key, ".json") {
 			continue
 		}
 		if err := config.Objects.Delete(ctx, object.Key); err != nil {
-			return fmt.Errorf("hakoniwa: delete archive: %w", err)
+			return fmt.Errorf("hakoniwa: delete chunk: %w", err)
 		}
 	}
 	if err := s.m.fenced(); err != nil {
