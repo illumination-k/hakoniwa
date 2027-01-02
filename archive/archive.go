@@ -5,6 +5,9 @@
 // [Extract] restored yields them again. So the SHA-256 of an archive tells
 // whether a tree changed. Both enforce the same limits of [Options].
 //
+// [CreateLayer] and [ExtractLayers] do the same with several archives on top of
+// each other, each with only what changed since the one before.
+//
 // Entries are named relative to the workspace's parent, as in "workspace/a/b",
 // whatever the directory is called. Only regular files, directories and
 // symlinks are kept; FIFOs, sockets and devices are left out. Ownership, xattrs,
@@ -38,7 +41,8 @@ const Root = "workspace"
 // limit and nothing left out. Negative limits fail with ErrInvalid.
 type Options struct {
 	// MaxBytes limits the whole uncompressed tar stream, including headers
-	// (ErrTooLarge).
+	// (ErrTooLarge). With layers it limits the stream of each, and the sum of all
+	// file sizes in the workspace.
 	MaxBytes int64
 	// MaxFiles limits all entries, including directories, as each of them costs
 	// an inode and memory (ErrTooManyFiles). File.FileCount is defined
