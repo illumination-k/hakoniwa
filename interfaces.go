@@ -9,6 +9,9 @@ import (
 // StateStore persists session state and generation metadata. There must be
 // only one writer per store at a time; the conditional creates are what
 // detects a violation.
+//
+// Stores set Format and call Validate on what they are about to write and on
+// what they have read. They refuse fields that they do not know.
 type StateStore interface {
 	// LoadState returns the record with the highest Rev, or ErrNotFound.
 	LoadState(ctx context.Context, namespace, id string) (*SessionRecord, error)

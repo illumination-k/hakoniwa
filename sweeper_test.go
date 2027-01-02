@@ -278,11 +278,8 @@ func TestUnusedArchivesAreDeleted(t *testing.T) {
 	create(id, hakoniwa.ArchivePath(3, "op-abandoned"))
 	create(id, "gens/unknown")
 	create("no-record", hakoniwa.ArchivePath(1, "op-late"))
-	create("damaged", hakoniwa.ArchivePath(1, "op-used"))
-	must(t, e.states.CommitGeneration(t.Context(), ns, "damaged", &hakoniwa.Manifest{
-		Namespace: ns, SessionID: "damaged", Gen: 1, OpID: "op-used",
-		Archive: hakoniwa.ArchiveInfo{Path: hakoniwa.ArchivePath(1, "op-used")},
-	}))
+	create("damaged", hakoniwa.ArchivePath(1, foreignOpID))
+	must(t, e.states.CommitGeneration(t.Context(), ns, "damaged", foreignManifest("damaged")))
 
 	e.advance(24*time.Hour - time.Minute)
 	e.Collect(t.Context())

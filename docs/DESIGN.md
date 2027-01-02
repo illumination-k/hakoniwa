@@ -69,6 +69,7 @@ type Runtime interface {
 - `namespace`＝呼び出し側システム（認証から決定）。`session_id`＝呼び出し側が決める外部識別子（`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`、大小文字区別あり、`..` 不可）。ID に個人情報・秘密を入れないことは呼び出し側の契約。
 - Pod 名と対応付けは決定的導出：`session_key = SHA-256(namespace + "/" + id)` の先頭32桁（128bit）、Pod 名は `hk-<session_key>-e<epoch>`。Pod ラベルは `hakoniwa.io/session-key` と `hakoniwa.io/instance`（導入単位の ID）のみで、epoch と namespace はアノテーションに置く。生 ID はどこにも載せない。
 - ストレージプレフィックスは `<namespace>/s-<session_id>/`。世代は `gens/<gen>-<op_id>.tar.zst` と、そのコミット記録であるマニフェスト `gens/<gen>.json`。
+- Hakoniwa が発行する ID（`op_id`、`exec_id`、`incarnation`）は UUIDv7（`op_`／`exec_` の接頭辞付き。呼び出し側が指定する `exec_id` は任意の形式）。時刻順に並ぶのはログを読むためで、順序の正は番号とする。`gen`／`rev`／`epoch` は連番のままにする：同じ番号への条件付き作成が競合することが、二重の書き手の検出そのものだからである。
 - バケット直下の `_hakoniwa/instance.json` に導入単位の ID を置く。初回起動時に条件付き作成し、以後は設定と食い違えば起動しない。自分の ID のラベルを持つ Pod だけを照合・削除の対象にする。
 
 ### 世代と head
@@ -142,7 +143,9 @@ Pod 内の内部 API（hk-agent :7071）はライブラリの内部実装であ�
 
 ## 6. 固定する契約／変えてよいもの
 
-固定：API の面と意味論（ensure は起こす、exec は起こさない、損失を伴う復帰は明示 restore、stateless turn、destroy 済みは再接続しない）、ID の文字種、プレフィックスとマニフェスト形式（`hakoniwa.manifest/v1`、アーカイブは `archive.path` から引く）、tar+zstd 形式。フィールド追加は互換、削除と意味変更は新バージョン。
+固定：API の面と意味論（ensure は起こす、exec は起こさない、損失を伴う復帰は明示 restore、stateless turn、destroy 済みは再接続しない）、ID の文字種、プレフィックスとマニフェスト形式（`hakoniwa.manifest/v1`、アーカイブは `archive.path` から引く）、tar+zstd 形式。API のフィールド追加は互換、削除と意味変更は新バージョン。
+
+保存する文書（マニフェスト、状態レコード）は JSON のまま厳格に扱う。書き込み前と読み込み後の両方で `Validate` を通し、保存場所（namespace、ID、番号）との一致も確かめる。未知のフィールドは無視せずエラーにする：将来の版が足したフィールドを古い版が読み飛ばすと、文書の意味を取り違えてデータを失いかねないためである。したがって保存形式へのフィールド追加は古い版とは互換でない。
 
 変えてよい：Pod 名・ハッシュ長・epoch の扱い、状態レコードの配置と形式（coordinator 自身は旧形式を読めること）、内部 API、上限の数値、Interface の既定実装の差し替え。
 

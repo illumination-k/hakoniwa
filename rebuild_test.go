@@ -64,7 +64,7 @@ func TestRebuildTakesOverOnlyActiveSandboxes(t *testing.T) {
 
 	rec, err := e.states.LoadState(t.Context(), ns, "suspended")
 	must(t, err)
-	rec.Rev, rec.OpID, rec.Phase, rec.Clean = rec.Rev+1, "someone-else", hakoniwa.PhaseSuspended, new(true)
+	rec.Rev, rec.OpID, rec.Phase, rec.Clean = rec.Rev+1, foreignOpID, hakoniwa.PhaseSuspended, new(true)
 	must(t, e.states.AppendState(t.Context(), ns, "suspended", rec))
 	lost := hakoniwa.SessionKey(ns, "lost")
 	refs, err := e.runtime.ListSandboxes(t.Context())

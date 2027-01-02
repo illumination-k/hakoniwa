@@ -276,14 +276,12 @@ func TestFencedByManifest(t *testing.T) {
 		return getErr == nil && s.CurrentOp != nil
 	})
 	e.run("echo one > file")
-	must(t, e.states.CommitGeneration(t.Context(), ns, id, &hakoniwa.Manifest{
-		Namespace: ns, SessionID: id, Gen: 1, OpID: "someone-else",
-	}))
+	must(t, e.states.CommitGeneration(t.Context(), ns, id, foreignManifest(id)))
 	_, err = e.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{})
 	wantErr(t, err, hakoniwa.ErrFenced)
 	wantErr(t, <-busy, hakoniwa.ErrFenced)
 	e.wantFenced()
-	if m, err := e.states.ListGenerations(t.Context(), ns, id); err != nil || m[0].OpID != "someone-else" {
+	if m, err := e.states.ListGenerations(t.Context(), ns, id); err != nil || m[0].OpID != foreignOpID {
 		t.Errorf("the other writer's generation was touched: %v, %v", m, err)
 	}
 }
@@ -310,6 +308,24 @@ func TestUnreadableConflictDoesNotFence(t *testing.T) {
 	}
 	e.run("echo two > file")
 	e.checkpoint(2)
+}
+
+// A manifest that no store accepts must not become a pending write, which would
+// block the session for good.
+func TestLyingAgentDoesNotBlockSession(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.create()
+	e.run("echo one > file")
+	e.faults.lying.Store(true)
+	if _, err := e.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{}); err == nil {
+		t.Fatal("the checkpoint succeeded")
+	}
+	if got := e.objects(".tar.zst"); got != 0 {
+		t.Errorf("%d archives were uploaded", got)
+	}
+	e.faults.lying.Store(false)
+	e.checkpoint(1)
 }
 
 func TestStop(t *testing.T) {

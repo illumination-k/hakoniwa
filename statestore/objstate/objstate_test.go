@@ -2,9 +2,11 @@ package objstate_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/illumination-k/hakoniwa"
 	"github.com/illumination-k/hakoniwa/internal/fake"
@@ -21,8 +23,28 @@ func newStore(t *testing.T) *fake.Store {
 	return store
 }
 
+const (
+	incarnation = "0198c2a0-0000-7000-8000-000000000001"
+	opID        = "op_0198c2a0-0000-7000-8000-000000000002"
+	otherOpID   = "op_0198c2a0-0000-7000-8000-000000000003"
+)
+
+var createdAt = time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+
 func record(rev int64) *hakoniwa.SessionRecord {
-	return &hakoniwa.SessionRecord{Rev: rev, Namespace: "acme", SessionID: "s1", OpID: "op"}
+	return &hakoniwa.SessionRecord{
+		Rev: rev, Namespace: "acme", SessionID: "s1", Incarnation: incarnation,
+		Phase: hakoniwa.PhaseActive, CreatedAt: createdAt, OpID: opID,
+	}
+}
+
+func manifest(gen int64) *hakoniwa.Manifest {
+	return &hakoniwa.Manifest{
+		Namespace: "acme", SessionID: "s1", Incarnation: incarnation,
+		Gen: gen, ParentGen: gen - 1, Epoch: 1, OpID: opID, Kind: hakoniwa.KindManual,
+		Archive:   hakoniwa.ArchiveInfo{Path: hakoniwa.ArchivePath(gen, opID), SHA256: strings.Repeat("0", 64), Bytes: 7},
+		CreatedAt: createdAt,
+	}
 }
 
 func TestInvalidIDsNeverReachStorage(t *testing.T) {
@@ -69,15 +91,77 @@ func TestAppendStateRejectsBadRecords(t *testing.T) {
 	}
 }
 
-func TestLoadStateRejectsUnknownFormat(t *testing.T) {
+func TestCommitGenerationRejectsBadManifests(t *testing.T) {
 	store := newStore(t)
-	key := hakoniwa.SessionPrefix("acme", "s1") + hakoniwa.StatePath(1)
-	if err := store.Create(t.Context(), key, []byte(`{"format":"hakoniwa.session/v9"}`)); err != nil {
-		t.Fatal(err)
+	states := objstate.New(store)
+	tests := map[string]func(*hakoniwa.Manifest){
+		"invalid":         func(m *hakoniwa.Manifest) { m.Archive.SHA256 = "" },
+		"other session":   func(m *hakoniwa.Manifest) { m.SessionID = "s2" },
+		"other namespace": func(m *hakoniwa.Manifest) { m.Namespace = "other" },
 	}
-	_, err := objstate.New(store).LoadState(t.Context(), "acme", "s1")
-	if err == nil || errors.Is(err, hakoniwa.ErrNotFound) {
-		t.Errorf("error = %v, want a format error", err)
+	for name, corrupt := range tests {
+		m := manifest(1)
+		corrupt(m)
+		if err := states.CommitGeneration(t.Context(), "acme", "s1", m); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if objects, err := store.List(t.Context(), ""); err != nil || len(objects) != 0 {
+		t.Errorf("stored objects = %v, %v, want none", objects, err)
+	}
+}
+
+// What is stored may come from another version or may have been tampered with.
+func TestReadsAreStrict(t *testing.T) {
+	rec, m := record(2), manifest(2)
+	rec.Format, m.Format = hakoniwa.StateFormat, hakoniwa.ManifestFormat
+	documents := map[string]struct {
+		path, number string
+		document     any
+		read         func(*objstate.Store) error
+	}{
+		"state record": {hakoniwa.StatePath(2), `"rev":2`, rec, func(s *objstate.Store) error {
+			_, err := s.LoadState(t.Context(), "acme", "s1")
+			return err
+		}},
+		"manifest": {hakoniwa.ManifestPath(2), `"gen":2`, m, func(s *objstate.Store) error {
+			_, err := s.ListGenerations(t.Context(), "acme", "s1")
+			return err
+		}},
+	}
+	for name, doc := range documents {
+		body, err := json.Marshal(doc.document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		good := string(body)
+		edit := func(from, to string) string {
+			if strings.Count(good, from) != 1 {
+				t.Fatalf("%s: %q is not in %s exactly once", name, from, good)
+			}
+			return strings.Replace(good, from, to, 1)
+		}
+		for problem, stored := range map[string]string{
+			"":                good,
+			"unknown format":  edit(`/v1"`, `/v9"`),
+			"unknown field":   edit(doc.number, doc.number+`,"base_gen":1`),
+			"duplicate field": edit(doc.number, doc.number+","+doc.number),
+			"other case":      edit(`"op_id"`, `"OP_ID"`),
+			"other number":    edit(doc.number, strings.Replace(doc.number, "2", "3", 1)),
+			"missing number":  edit(doc.number+",", ""),
+			"other session":   edit(`"s1"`, `"s2"`),
+			"invalid":         edit(`"op_id":"`+opID, `"op_id":"op_1`),
+			"trailing data":   good + "{}",
+		} {
+			store := newStore(t)
+			if err := store.Create(t.Context(), hakoniwa.SessionPrefix("acme", "s1")+doc.path, []byte(stored)); err != nil {
+				t.Fatal(err)
+			}
+			err := doc.read(objstate.New(store))
+			if (err == nil) != (problem == "") || errors.Is(err, hakoniwa.ErrNotFound) {
+				t.Errorf("%s, problem %q: error = %v", name, problem, err)
+			}
+		}
 	}
 }
 
@@ -98,9 +182,9 @@ func (f *failingGet) Get(ctx context.Context, key string) ([]byte, error) {
 // ErrConflict stops the Manager for good, so it must not be a guess.
 func TestConflictIsOnlyReportedWhenKnown(t *testing.T) {
 	store := newStore(t)
-	for rev, opID := range map[int64]string{1: "op", 2: "someone-else"} {
+	for rev, writer := range map[int64]string{1: opID, 2: otherOpID} {
 		rec := record(rev)
-		rec.OpID = opID
+		rec.OpID = writer
 		if err := objstate.New(store).AppendState(t.Context(), "acme", "s1", rec); err != nil {
 			t.Fatal(err)
 		}

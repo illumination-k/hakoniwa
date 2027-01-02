@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -184,7 +186,7 @@ func (e *env) record(update func(*hakoniwa.SessionRecord)) {
 	rec, err := e.states.LoadState(e.t.Context(), ns, id)
 	must(e.t, err)
 	rec.Rev++
-	rec.OpID = "someone-else"
+	rec.OpID = foreignOpID
 	update(rec)
 	must(e.t, e.states.AppendState(e.t.Context(), ns, id, rec))
 }
@@ -265,6 +267,8 @@ type faults struct {
 	hide atomic.Bool
 	// deaf makes all agents unreachable.
 	deaf atomic.Bool
+	// lying makes agents report a negative file_count.
+	lying atomic.Bool
 }
 
 // fail makes the next call of that name fail, either without an effect or,
@@ -442,9 +446,49 @@ func (r faultyRuntime) AgentClient(ref *hakoniwa.SandboxRef) (client *http.Clien
 		client, baseURL, err = r.Runtime.AgentClient(ref)
 		return err
 	})
+	if err == nil && r.faults.lying.Load() {
+		client = &http.Client{Transport: lyingAgent{client.Transport}}
+	}
 	return client, baseURL, err
+}
+
+// lyingAgent changes what the agent says about its archives.
+type lyingAgent struct{ http.RoundTripper }
+
+var fileCount = regexp.MustCompile(`"file_count":[0-9]+`)
+
+func (a lyingAgent) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := a.RoundTripper.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, errors.Join(err, resp.Body.Close())
+	}
+	body = fileCount.ReplaceAll(body, []byte(`"file_count":-1`))
+	resp.ContentLength = int64(len(body))
+	resp.Header.Del("Content-Length")
+	original := resp.Body
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{bytes.NewReader(body), original}
+	return resp, nil
 }
 
 func (r faultyRuntime) DeleteSandbox(ctx context.Context, ref *hakoniwa.SandboxRef) error {
 	return r.faults.call(callDelete, func() error { return r.Runtime.DeleteSandbox(ctx, ref) })
+}
+
+const foreignOpID = "op_0198c2a0-0000-7000-8000-000000000001"
+
+// foreignManifest is what another writer would commit.
+func foreignManifest(session string) *hakoniwa.Manifest {
+	return &hakoniwa.Manifest{
+		Namespace: ns, SessionID: session, Incarnation: "0198c2a0-0000-7000-8000-000000000002",
+		Gen: 1, Epoch: 1, OpID: foreignOpID, Kind: hakoniwa.KindManual,
+		Archive:   hakoniwa.ArchiveInfo{Path: hakoniwa.ArchivePath(1, foreignOpID), SHA256: strings.Repeat("0", 64), Bytes: 1},
+		CreatedAt: time.Unix(0, 0),
+	}
 }

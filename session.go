@@ -384,7 +384,7 @@ func (s *session) appendState(ctx context.Context, opID string, update func(*Ses
 // not assume that the context it gets has the deadline of ctx.
 func (s *session) start(ctx context.Context, typ OperationType, target string, timeout time.Duration, f func(ctx context.Context, opID string) (any, error)) *operation {
 	ctx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
-	op := &operation{id: newID("op_"), typ: typ, target: target, cancel: cancel, done: make(chan struct{})}
+	op := &operation{id: newID(opIDPrefix), typ: typ, target: target, cancel: cancel, done: make(chan struct{})}
 	s.op = op
 	s.refs.Add(1)
 	go func() {
