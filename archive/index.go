@@ -167,7 +167,7 @@ func scan(ctx context.Context, dir string, opts Options) (*tree, error) {
 		t.entries[rel] = e
 		t.order = append(t.order, rel)
 		limit := func(kind LimitKind, limit, actual int64) error {
-			return &LimitError{Kind: kind, Limit: limit, Actual: actual, Entry: Root + "/" + rel}
+			return &LimitError{Kind: kind, Limit: limit, Actual: actual, Entry: opts.Root + "/" + rel}
 		}
 		if count := int64(len(t.order)); count > opts.MaxFiles {
 			return limit(LimitFiles, opts.MaxFiles, count)

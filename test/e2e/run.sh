@@ -97,5 +97,6 @@ echo "--- RustFS and the shared volume"
 kubectl apply -f test/e2e/manifests/nfs.yaml
 kubectl rollout status -n hakoniwa-e2e deployment/nfs-provisioner --timeout=300s
 configure_server HAKONIWA_STORAGE=s3 HAKONIWA_SHARED_VOLUME=true \
-	HAKONIWA_USER_VOLUME_STORAGE_CLASS=hakoniwa-e2e-nfs HAKONIWA_USER_VOLUME_SIZE=1Gi
+	HAKONIWA_USER_VOLUME_STORAGE_CLASS=hakoniwa-e2e-nfs HAKONIWA_USER_VOLUME_SIZE=1Gi \
+	HAKONIWA_SHARED_SWEEP_INTERVAL=5s
 HAKONIWA_E2E_SHARED_VOLUME=true go test -tags e2e -count=1 -timeout 20m -v ./test/e2e

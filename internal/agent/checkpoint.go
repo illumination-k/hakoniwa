@@ -137,7 +137,7 @@ func (a *Agent) commitUpload(ctx context.Context, opID string, req agentapi.Uplo
 	// overwrite it.
 	for i := staged.uploaded; i < len(chunks); i++ {
 		part := io.NewSectionReader(file, int64(i)*a.config.ChunkBytes, chunks[i].Bytes)
-		if err := a.upload(ctx, part, req.Chunks[i]); err != nil {
+		if err := upload(ctx, a.storage, part, req.Chunks[i]); err != nil {
 			return err
 		}
 		staged.uploaded++

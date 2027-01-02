@@ -9,7 +9,8 @@ import (
 
 // Destroy stops the sandbox, including a running exec, without saving it. The
 // generations are kept for the given time, at most MaxRetention, and deleted
-// at once if it is 0. Repeating it is safe; an ErrNotFound then means that
+// at once if it is 0. With Config.Shared, what is on the shared volume is deleted
+// some time after them. Repeating it is safe; an ErrNotFound then means that
 // everything is gone. An existing retention time is only changed by 0.
 func (m *Manager) Destroy(ctx context.Context, namespace, id string, retain time.Duration) error {
 	if retain < 0 || retain > MaxRetention {
@@ -52,6 +53,11 @@ func (s *session) destroy(ctx context.Context, retain time.Duration) (*operation
 		phase = PhasePurging
 	}
 	return s.start(ctx, OpDestroy, "", destroyTimeout, func(ctx context.Context, opID string) (any, error) {
+		// Before the end is recorded, so that a crash right after that does not
+		// leave files that nobody knows of.
+		if err := s.recordPendingSweep(ctx); err != nil {
+			return nil, err
+		}
 		// Recorded first: a sandbox that remains after that is known to be
 		// garbage, while an active session without one counts as an accident.
 		if err := s.recordEnd(ctx, opID, phase, retain); err != nil {

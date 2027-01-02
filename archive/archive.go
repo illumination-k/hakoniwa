@@ -9,7 +9,7 @@
 // each other, each with only what changed since the one before.
 //
 // Entries are named relative to the workspace's parent, as in "workspace/a/b",
-// whatever the directory is called. Only regular files, directories and
+// whatever the directory is called; Options.Root changes the first element. Only regular files, directories and
 // symlinks are kept; FIFOs, sockets and devices are left out. Ownership, xattrs,
 // setuid-like bits and the times of directories and symlinks are not kept
 // either.
@@ -34,12 +34,16 @@ import (
 	"strings"
 )
 
-// Root is the first path element of every entry.
+// Root is the first path element of every entry unless Options.Root is set.
 const Root = "workspace"
 
 // Options limits what Create archives and Extract unpacks. Zero fields mean no
-// limit and nothing left out. Negative limits fail with ErrInvalid.
+// limit and nothing left out. Negative limits and a bad Root fail with
+// ErrInvalid.
 type Options struct {
+	// Root is the first path element of every entry. It defaults to the constant
+	// Root. Extract refuses archives with another one.
+	Root string
 	// MaxBytes limits the whole uncompressed tar stream, including headers
 	// (ErrTooLarge). With layers it limits the stream of each, and the sum of all
 	// file sizes in the workspace.
@@ -64,16 +68,21 @@ type Options struct {
 	Patterns []string
 }
 
-// checkLimits rejects negative limits, which would be as good as any or none.
-func (o Options) checkLimits() error {
+// check rejects negative limits, which would be as good as any or none, and
+// roots that are not a single path element.
+func (o Options) check() error {
 	if o.MaxBytes < 0 || o.MaxFiles < 0 || o.MaxSingleFile < 0 {
 		return &InvalidError{Msg: "negative limit in Options"}
+	}
+	if o.Root == "." || o.Root == ".." || strings.ContainsAny(o.Root, "/\x00") {
+		return &InvalidError{Msg: fmt.Sprintf("Root %q in Options is not a name", o.Root)}
 	}
 	return nil
 }
 
 // withDefaults replaces "no limit" by a limit that nothing reaches.
 func (o Options) withDefaults() Options {
+	o.Root = cmp.Or(o.Root, Root)
 	o.MaxBytes = cmp.Or(o.MaxBytes, math.MaxInt64)
 	o.MaxFiles = cmp.Or(o.MaxFiles, math.MaxInt64)
 	o.MaxSingleFile = cmp.Or(o.MaxSingleFile, math.MaxInt64)
@@ -161,9 +170,9 @@ func excluded(patterns []string, rel string) bool {
 }
 
 // entryPath returns the path of an entry relative to the workspace, or false if
-// Create would not give that name to an entry.
-func entryPath(name string) (string, bool) {
-	rel, ok := strings.CutPrefix(name, Root+"/")
+// Create would not give that name to an entry below root.
+func entryPath(root, name string) (string, bool) {
+	rel, ok := strings.CutPrefix(name, root+"/")
 	if !ok || rel == "." || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../") || path.IsAbs(rel) {
 		return "", false
 	}

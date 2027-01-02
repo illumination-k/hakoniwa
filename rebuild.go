@@ -13,9 +13,12 @@ import (
 // maxParallel bounds how many sessions background work handles at once.
 const maxParallel = 10
 
-func forEach[T any](items []T, f func(T)) {
+func forEach[T any](items []T, f func(T)) { forEachOf(maxParallel, items, f) }
+
+// forEachOf handles up to parallel items at once.
+func forEachOf[T any](parallel int, items []T, f func(T)) {
 	var wg sync.WaitGroup
-	slots := make(chan struct{}, maxParallel)
+	slots := make(chan struct{}, parallel)
 	for _, item := range items {
 		slots <- struct{}{}
 		wg.Go(func() {

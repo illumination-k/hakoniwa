@@ -22,6 +22,7 @@ type session struct {
 	Outcome             hakoniwa.EnsureOutcome `json:"outcome,omitempty"`
 	ID                  string                 `json:"id"`
 	Incarnation         string                 `json:"incarnation,omitempty"`
+	SharedSubPath       string                 `json:"shared_subpath,omitempty"`
 	State               hakoniwa.State         `json:"state,omitempty"`
 	Reason              *string                `json:"reason"`
 	Clean               *bool                  `json:"clean"`
@@ -50,6 +51,7 @@ func newSession(s *hakoniwa.Session) *session {
 	return &session{
 		ID:                  s.ID,
 		Incarnation:         s.Incarnation,
+		SharedSubPath:       s.SharedSubPath,
 		State:               s.State,
 		Reason:              optional(s.Reason),
 		Clean:               s.Clean,

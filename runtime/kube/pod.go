@@ -14,13 +14,17 @@ import (
 	"github.com/illumination-k/hakoniwa/runtime/agentboot"
 )
 
-// Labels of a sandbox Pod. There are no others.
+// Labels of a sandbox Pod. There are no others. A janitor has LabelRole instead of
+// LabelSessionKey.
 const (
 	// LabelSessionKey has a hakoniwa.SessionKey; the session ID itself appears
 	// nowhere in a Pod.
 	LabelSessionKey = "hakoniwa.io/session-key"
 	// LabelInstance has Config.InstanceID.
 	LabelInstance = "hakoniwa.io/instance"
+	// LabelRole is RoleJanitor for the Pods that clean up the shared volume.
+	LabelRole   = "hakoniwa.io/role"
+	RoleJanitor = "janitor"
 )
 
 const (
@@ -56,13 +60,7 @@ func (c Config) pod(spec hakoniwa.SandboxSpec) *corev1.Pod {
 			TerminationGracePeriodSeconds: new(int64(stopSeconds)),
 			AutomountServiceAccountToken:  new(false),
 			EnableServiceLinks:            new(false),
-			SecurityContext: &corev1.PodSecurityContext{
-				RunAsNonRoot:   new(true),
-				RunAsUser:      new(int64(userID)),
-				RunAsGroup:     new(int64(userID)),
-				FSGroup:        new(int64(userID)),
-				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
-			},
+			SecurityContext:               podSecurity(),
 			InitContainers: []corev1.Container{{
 				Name:            "install-agent",
 				Image:           c.AgentImage,
@@ -106,6 +104,16 @@ func (c Config) pod(spec hakoniwa.SandboxSpec) *corev1.Pod {
 func (c Config) resources() corev1.ResourceRequirements {
 	list := corev1.ResourceList{corev1.ResourceCPU: c.CPU, corev1.ResourceMemory: c.Memory}
 	return corev1.ResourceRequirements{Requests: list, Limits: list}
+}
+
+func podSecurity() *corev1.PodSecurityContext {
+	return &corev1.PodSecurityContext{
+		RunAsNonRoot:   new(true),
+		RunAsUser:      new(int64(userID)),
+		RunAsGroup:     new(int64(userID)),
+		FSGroup:        new(int64(userID)),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
 }
 
 // containerSecurity makes writes outside the volumes fail instead of getting

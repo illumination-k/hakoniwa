@@ -19,10 +19,10 @@ needs a Unix-like system.
   - directories with permissions;
   - symlinks as they are, also dangling ones and those pointing outside;
   - hard links between files of the tree.
-- **Entry names** start with `workspace/` (the constant `Root`), whatever the
-  directory is called: `a/b` in the tree is `workspace/a/b` in the archive. The
+- **Entry names** start with `workspace/` (the constant `Root`, or `Options.Root` if
+  set), whatever the directory is called: `a/b` in the tree is `workspace/a/b` in the archive. The
   directory itself has no entry. `Extract` strips the prefix and refuses archives
-  with other names.
+  with other names, so it needs the same `Root`.
 - **Not kept**: ownership, xattrs, setuid, setgid and sticky bits, the times of
   directories and symlinks, FIFOs, sockets and devices.
 - **Nothing is left out by default, not even secrets.** See
@@ -164,13 +164,13 @@ and over `MaxFiles` or `MaxSingleFile` gives `ErrInvalid`.
 
 `errors.Is` tells what kind of failure it is, and `errors.As` gives the details:
 
-| `errors.Is`          | `errors.As`     | Meaning                                                                                    |
-| -------------------- | --------------- | ------------------------------------------------------------------------------------------ |
-| `ErrTooLarge`        | `*LimitError`   | `MaxBytes` is exceeded                                                                     |
-| `ErrTooManyFiles`    | `*LimitError`   | `MaxFiles` is exceeded                                                                     |
-| `ErrFileTooLarge`    | `*LimitError`   | `MaxSingleFile` is exceeded                                                                |
-| `ErrInvalid`         | `*InvalidError` | the archive is damaged or not one that `Create` would ever produce, or a limit is negative |
-| `path.ErrBadPattern` | `*PatternError` | a rule in `Patterns` is bad                                                                |
+| `errors.Is`          | `errors.As`     | Meaning                                                                                     |
+| -------------------- | --------------- | ------------------------------------------------------------------------------------------- |
+| `ErrTooLarge`        | `*LimitError`   | `MaxBytes` is exceeded                                                                      |
+| `ErrTooManyFiles`    | `*LimitError`   | `MaxFiles` is exceeded                                                                      |
+| `ErrFileTooLarge`    | `*LimitError`   | `MaxSingleFile` is exceeded                                                                 |
+| `ErrInvalid`         | `*InvalidError` | the archive is damaged or not one that `Create` would ever produce, or an option is invalid |
+| `path.ErrBadPattern` | `*PatternError` | a rule in `Patterns` is bad                                                                 |
 
 ```go
 var limitErr *archive.LimitError

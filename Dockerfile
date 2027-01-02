@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-# Targets: agent (hk-agent, copied into every sandbox by an init container),
-# sandbox (what commands run in) and server (the default).
+# Targets: agent (hk-agent, copied into every sandbox by an init container, and run
+# as it is by janitors), sandbox (what commands run in) and server (the default).
 FROM golang:1.27.5-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum go.work ./
@@ -9,9 +9,9 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/ ./cmd/hakoniwa ./cmd/hk-agent
 
-FROM scratch AS agent
+# Not scratch: a janitor uploads over HTTPS and needs the CA certificates.
+FROM gcr.io/distroless/static-debian12:nonroot AS agent
 COPY --from=build /out/hk-agent /hk-agent
-USER 65532:65532
 ENTRYPOINT ["/hk-agent"]
 
 # Any image will do in its place. Pods run it as user 1000 with a read-only

@@ -24,6 +24,9 @@ func (m *Manager) Run(ctx context.Context) error {
 	wg.Go(func() { repeat(ctx, m.config.SweepInterval, m.sweep) })
 	// Separate, as going through the storage may take long.
 	wg.Go(func() { repeat(ctx, m.config.CollectInterval, m.collect) })
+	if shared := m.config.Shared; shared != nil && shared.SweepInterval > 0 {
+		wg.Go(func() { repeat(ctx, shared.SweepInterval, m.sweepShared) })
+	}
 	wg.Wait()
 	return m.fenced()
 }
@@ -47,6 +50,9 @@ func (m *Manager) sweep(ctx context.Context) {
 		slog.Warn("find sandboxes", "error", err)
 	} else {
 		m.rebuilt.Store(true)
+	}
+	if err := m.reclaimJanitors(ctx); err != nil {
+		slog.Warn("find leftover janitors", "error", err)
 	}
 	forEach(m.acquireKnown(), func(s *session) {
 		defer m.release(s)
@@ -118,6 +124,10 @@ func (s *session) suspend(ctx context.Context, reason string) *operation {
 // collect goes through all sessions in the storage and deletes what is not
 // needed any more.
 func (m *Manager) collect(ctx context.Context) {
+	// First, as it does not depend on the sessions.
+	if err := m.collectSnapshots(ctx); err != nil {
+		slog.Warn("delete expired snapshots", "error", err)
+	}
 	namespaces, err := m.config.States.ListNamespaces(ctx)
 	if err != nil {
 		slog.Warn("list namespaces", "error", err)

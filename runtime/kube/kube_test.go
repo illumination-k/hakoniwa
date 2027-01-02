@@ -39,12 +39,13 @@ func testConfig() Config {
 func testSpec() hakoniwa.SandboxSpec {
 	key := hakoniwa.SessionKey("acme", sessionID)
 	return hakoniwa.SandboxSpec{
-		Namespace:  "acme",
-		SessionKey: key,
-		Epoch:      3,
-		Template:   "default",
-		Env:        map[string]string{"LANG": "C.UTF-8", "PRICE": "$5 $(HK_POD_TOKEN)"},
-		Token:      "test-token",
+		Namespace:   "acme",
+		SessionKey:  key,
+		Incarnation: "inc1",
+		Epoch:       3,
+		Template:    "default",
+		Env:         map[string]string{"LANG": "C.UTF-8", "PRICE": "$5 $(HK_POD_TOKEN)"},
+		Token:       "test-token",
 	}
 }
 

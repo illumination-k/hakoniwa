@@ -106,7 +106,44 @@ L2 が成果を /shared/session に置く
 
 ### `session shared` の後始末
 
-`session shared` は checkpoint の外にあるため、セッション終了後に残骸が残ります。後始末の方針は、purge 時に `SecretsPatterns` を適用して検証済みの snapshot を取得してから sweep する、というものです。取得した snapshot には保持期限（既定 30 日）を付けます。
+`session shared` の実体は共有ボリュームの `sessions/<session key>/<incarnation>/shared` です。この `subPath` は、セッションを返す REST API では `shared_subpath`、Go では `Session.SharedSubPath` で取得できます。データ削除後に同じ ID で作り直したセッションは別の incarnation になり、空のディレクトリから始まるので、値は使い回さず取得し直してください。
+
+`Destroy` はディレクトリには触れず、後始末が必要なことだけを最初に記録します。サーバーは `shared_sweep_interval` ごとに、incarnation がもう存在しないディレクトリ（purge 済み、または再作成済み）を探します。**保持期間中で再接続できるセッションのディレクトリは消しません。** 見つかった namespace ごとに janitor の Pod（`hk-janitor-<hash>`、ラベル `hakoniwa.io/role=janitor`）を起動し、次の順に処理します。
+
+1. janitor が `SecretsPatterns` を適用してディレクトリをアーカイブし、アップロードする。
+2. サーバーが保存結果を検証し、メタデータを書く。これが snapshot のコミットになる。
+3. その後で初めて、janitor がディレクトリの中身を消す。空のディレクトリは残る。
+
+snapshot はバケットの `_hakoniwa/shared-snapshots/<namespace>/<session key>/` にあります。`<incarnation>.json` がメタデータで、その `archive_path` が有効なアーカイブを指します。`/shared/user` は何も消しません。
+
+| 設定                             | 既定値 | 意味                                                                                             |
+| -------------------------------- | ------ | ------------------------------------------------------------------------------------------------ |
+| `shared_sweep_interval`          | `1h`   | `0` で janitor を止める。ディレクトリは残るが、snapshot の期限切れは処理する                     |
+| `shared_snapshot_retention_days` | 30     | snapshot の保持日数。1 以上                                                                      |
+| `shared_snapshot_max_bytes`      | 2 GiB  | 圧縮前のサイズ上限。超えたディレクトリは処理を諦める。ノードにこの分の空き容量が要る             |
+| `shared_sweep_parallel`          | 2      | 同時に処理する namespace の数                                                                    |
+| `shared_sweep_max_attempts`      | 5      | この回数失敗したディレクトリは諦める。共有ボリュームの I/O エラーと janitor の起動失敗は数えない |
+
+- **秘密はファイル名でしか判定しません。** 別名のファイルに書かれた秘密は snapshot に入るので、バケット側で暗号化してください。
+- ノードごと切り離された sandbox は、Pod の強制削除後も書き込むことがあります。その内容は snapshot に入らない可能性があります。
+- Azure では内容を検証できないため、削除前に確認するのはサイズだけです。
+- `shared_volume: off` ではディレクトリの後始末はしませんが、既存の snapshot の期限切れは処理します。
+- incarnation がパスに入る前のディレクトリ（`sessions/<session key>/shared`）は、もう使われず、janitor も消しません。当時のセッションは、次の sandbox から空の `/shared/session` になります。
+
+**snapshot を `tar` で展開しないでください。** 中身を決めたのはセッションなので、symlink 経由で展開先の外に書き込まれるおそれがあります。SHA-256 をメタデータと照合してから、空のディレクトリに対して `archive.Extract` を `archive.Options{Root: "shared", MaxBytes: ..., MaxFiles: ...}` で使ってください。symlink は元のまま復元されるので、辿らないでください。
+
+#### 諦めたディレクトリ
+
+サイズ超過か失敗回数の上限で諦めると、`shared directory is given up` とログに出ます。状況は `_hakoniwa/pending-sweeps/<namespace>/<session key>/` で確認できます。
+
+| オブジェクト                     | 意味                                         |
+| -------------------------------- | -------------------------------------------- |
+| `<incarnation>.json`             | incarnation がなくなったら後始末が必要       |
+| `<incarnation>/attempt-….json`   | 1 回分の失敗。`error` に理由がある           |
+| `<incarnation>/dead-letter.json` | 諦めた記録。`error` に最後の失敗の理由がある |
+
+- **再試行させる**: `<incarnation>/` 以下をすべて消す。`<incarnation>.json` は残す。
+- **snapshot なしで消す**: 先に `GET /v1/sessions/{id}`（ID は `<incarnation>.json` の `session_id`）が 404 か、別の `incarnation` を返すことを確かめる。`DESTROYED` はまだ再接続できるので対象外。次に、PVC `hk-user-<namespace>` をマウントした UID 1000 の Pod で `sessions/<session key>/<incarnation>` を消す。最後に、バケットの `<incarnation>/` 以下、`<incarnation>.json` の順に消す。
 
 ## 操作（API）
 
@@ -143,7 +180,7 @@ Ctrl-C で終了すると、sandbox、デプロイしたもの、エージェン
 
 ## 差し替え点（3 interface）
 
-環境ごとの差分は 3 つの interface だけに閉じ込めています。それ以外（checkpoint 手順、世代の意味論、Pod 内エージェント `hk-agent`）はコアに固定しています。
+環境ごとの差分は 3 つの interface だけに閉じ込めています。それ以外（checkpoint 手順、世代の意味論、Pod 内エージェント `hk-agent`）はコアに固定しています。`Config.Shared`（`session shared` の後始末）だけは、`StateStore` と `Runtime` に追加のメソッドを要求します。既定実装はこれを備えています。
 
 | Interface     | 役割                             | 既定実装                                                 |
 | ------------- | -------------------------------- | -------------------------------------------------------- |

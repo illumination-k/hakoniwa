@@ -69,7 +69,7 @@ func ExtractLayers(ctx context.Context, layers []io.Reader, dir string, opts Opt
 }
 
 func extract(ctx context.Context, layers []io.Reader, dir string, opts Options) (*extractor, error) {
-	if err := opts.checkLimits(); err != nil {
+	if err := opts.check(); err != nil {
 		return nil, err
 	}
 	if len(layers) == 0 {
@@ -154,7 +154,7 @@ func (x *extractor) extractLayer(ctx context.Context, r io.Reader, number int) e
 	}
 	// Only now do all files exist. Nothing else depends on links.
 	for _, header := range l.links {
-		if err := x.root.Link(strings.TrimPrefix(header.Linkname, Root+"/"), strings.TrimPrefix(header.Name, Root+"/")); err != nil {
+		if err := x.root.Link(strings.TrimPrefix(header.Linkname, x.opts.Root+"/"), strings.TrimPrefix(header.Name, x.opts.Root+"/")); err != nil {
 			return createError(header.Name, err)
 		}
 	}
@@ -233,7 +233,7 @@ func (l *layerExtractor) readDeleted(ctx context.Context, header *tar.Header) er
 	}
 	deleted := strings.Split(list, "\x00")
 	for _, rel := range deleted {
-		if _, ok := entryPath(Root + "/" + rel); !ok {
+		if _, ok := entryPath(l.opts.Root, l.opts.Root+"/"+rel); !ok {
 			return invalid(fmt.Sprintf("%q is not a clean path", rel))
 		}
 	}
@@ -288,9 +288,9 @@ func (l *layerExtractor) validate(header *tar.Header) (rel string, visible bool,
 	invalid := func(format string, args ...any) (string, bool, error) {
 		return "", false, &InvalidError{Entry: header.Name, Msg: fmt.Sprintf(format, args...)}
 	}
-	rel, ok := entryPath(header.Name)
+	rel, ok := entryPath(l.opts.Root, header.Name)
 	if !ok {
-		return invalid("the entry name is not a clean path below %q", Root)
+		return invalid("the entry name is not a clean path below %q", l.opts.Root)
 	}
 	// This also rejects parents that are symlinks.
 	visible, ok = l.visible[path.Dir(rel)]
@@ -314,7 +314,7 @@ func (l *layerExtractor) validate(header *tar.Header) (rel string, visible bool,
 			return invalid("the symlink has no target")
 		}
 	case tar.TypeLink:
-		target, ok := entryPath(header.Linkname)
+		target, ok := entryPath(l.opts.Root, header.Linkname)
 		if ok && visible {
 			_, ok = l.files[target]
 		}

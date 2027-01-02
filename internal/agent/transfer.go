@@ -26,17 +26,17 @@ func newStorageClient() *http.Client {
 	}
 }
 
-func (a *Agent) upload(ctx context.Context, part *io.SectionReader, upload agentapi.Upload) error {
-	req, err := newStorageRequest(ctx, http.MethodPut, upload.URL, part)
+func upload(ctx context.Context, storage *http.Client, part *io.SectionReader, target agentapi.Upload) error {
+	req, err := newStorageRequest(ctx, http.MethodPut, target.URL, part)
 	if err != nil {
 		return err
 	}
-	if upload.Headers != nil {
-		req.Header = upload.Headers.Clone()
+	if target.Headers != nil {
+		req.Header = target.Headers.Clone()
 	}
 	// net/http takes the length from here and ignores the header.
 	req.ContentLength = part.Size()
-	resp, err := a.doStorage(req)
+	resp, err := doStorage(storage, req)
 	if err != nil {
 		return err
 	}
@@ -84,7 +84,7 @@ func (l *layerReader) open(chunk agentapi.Download) error {
 	if err != nil {
 		return err
 	}
-	resp, err := l.agent.doStorage(req) //nolint:bodyclose // closed by close
+	resp, err := doStorage(l.agent.storage, req) //nolint:bodyclose // closed by close
 	if err != nil {
 		return err
 	}
@@ -125,8 +125,8 @@ func newStorageRequest(ctx context.Context, method, rawURL string, body io.Reade
 }
 
 // doStorage returns only successful responses.
-func (a *Agent) doStorage(req *http.Request) (*http.Response, error) {
-	resp, err := a.storage.Do(req)
+func doStorage(storage *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := storage.Do(req)
 	if err != nil {
 		if urlErr, ok := errors.AsType[*url.Error](err); ok {
 			err = urlErr.Err

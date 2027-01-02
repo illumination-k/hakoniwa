@@ -67,6 +67,16 @@ type config struct {
 	SharedVolume           bool   `json:"shared_volume"`
 	UserVolumeStorageClass string `json:"user_volume_storage_class"`
 	UserVolumeSize         string `json:"user_volume_size"`
+	// The rest is only used with SharedVolume, for what destroyed sessions leave in
+	// /shared/session. SharedSweepInterval, such as 30m, is how often it is replaced
+	// by a snapshot (1h); 0 turns that off. Snapshots are deleted after
+	// SharedSnapshotRetentionDays (30) in any case, even without SharedVolume. 0
+	// stands for the defaults of hakoniwa.SharedConfig in the others.
+	SharedSweepInterval         duration `json:"shared_sweep_interval"`
+	SharedSweepParallel         int      `json:"shared_sweep_parallel"`
+	SharedSweepMaxAttempts      int      `json:"shared_sweep_max_attempts"`
+	SharedSnapshotRetentionDays int64    `json:"shared_snapshot_retention_days"`
+	SharedSnapshotMaxBytes      int64    `json:"shared_snapshot_max_bytes"`
 
 	ActiveDeadlineSeconds int64 `json:"active_deadline_seconds"`
 
@@ -92,6 +102,19 @@ type config struct {
 
 const envPrefix = "HAKONIWA_"
 
+// maxRetentionDays is more than anybody needs and far from overflowing.
+const maxRetentionDays = 36500
+
+// duration is written as in "1h30m", or 0.
+type duration time.Duration
+
+// UnmarshalJSON also accepts the number 0, which is how YAML has it.
+func (d *duration) UnmarshalJSON(data []byte) error {
+	parsed, err := time.ParseDuration(strings.Trim(string(data), `"`))
+	*d = duration(parsed)
+	return err
+}
+
 // loadConfig reads the file, if any, and then the environment.
 func loadConfig(path string, lookupEnv func(string) (string, bool)) (*config, error) {
 	c := &config{
@@ -100,6 +123,9 @@ func loadConfig(path string, lookupEnv func(string) (string, bool)) (*config, er
 		SandboxNamespace: "hakoniwa-sandboxes",
 		LeaseNamespace:   "hakoniwa-system",
 		LeaseName:        "hakoniwa-server",
+
+		SharedSweepInterval:         duration(time.Hour),
+		SharedSnapshotRetentionDays: 30,
 	}
 	if path != "" {
 		content, err := os.ReadFile(path) //nolint:gosec // named by whoever starts the server
@@ -119,6 +145,10 @@ func loadConfig(path string, lookupEnv func(string) (string, bool)) (*config, er
 		}
 		if field := fields.Field(i); field.Kind() == reflect.String {
 			field.SetString(value)
+		} else if d, ok := reflect.TypeAssert[*duration](field.Addr()); ok {
+			if err := d.UnmarshalJSON([]byte(value)); err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
 		} else if err := json.Unmarshal([]byte(value), field.Addr().Interface()); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -142,10 +172,18 @@ func (c *config) validate() error {
 		"sandbox_lifetime_seconds":   c.SandboxLifetimeSeconds,
 		"min_idle_timeout_seconds":   c.MinIdleTimeoutSeconds,
 		"sweep_interval_seconds":     c.SweepIntervalSeconds,
+		"shared_sweep_interval":      int64(c.SharedSweepInterval),
+		"shared_sweep_parallel":      int64(c.SharedSweepParallel),
+		"shared_sweep_max_attempts":  int64(c.SharedSweepMaxAttempts),
+		"shared_snapshot_max_bytes":  c.SharedSnapshotMaxBytes,
 	} {
 		if value < 0 {
 			errs = append(errs, fmt.Errorf("%s is negative", name))
 		}
+	}
+	// 0 could be taken for both "at once" and "never".
+	if days := c.SharedSnapshotRetentionDays; days < 1 || days > maxRetentionDays {
+		errs = append(errs, fmt.Errorf("shared_snapshot_retention_days is not between 1 and %d", maxRetentionDays))
 	}
 	if c.Storage != "s3" && c.Storage != "azureblob" {
 		errs = append(errs, fmt.Errorf("storage %q is neither s3 nor azureblob", c.Storage))
@@ -183,6 +221,24 @@ func (c *config) limits() hakoniwa.Limits {
 		StartTimeout:      time.Duration(c.StartTimeoutSeconds) * time.Second,
 		CheckpointTimeout: time.Duration(c.CheckpointTimeoutSeconds) * time.Second,
 		RestoreTimeout:    time.Duration(c.RestoreTimeoutSeconds) * time.Second,
+	}
+}
+
+// snapshotRetention applies with and without the shared volume.
+func (c *config) snapshotRetention() time.Duration {
+	return time.Duration(c.SharedSnapshotRetentionDays) * 24 * time.Hour
+}
+
+// shared returns nil without the shared volume.
+func (c *config) shared() *hakoniwa.SharedConfig {
+	if !c.SharedVolume {
+		return nil
+	}
+	return &hakoniwa.SharedConfig{
+		SweepInterval: time.Duration(c.SharedSweepInterval),
+		SnapshotBytes: c.SharedSnapshotMaxBytes,
+		Parallel:      c.SharedSweepParallel,
+		MaxAttempts:   c.SharedSweepMaxAttempts,
 	}
 }
 

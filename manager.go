@@ -21,6 +21,13 @@ type Config struct {
 	// Writer names this process in state records, for diagnosis only.
 	Writer string
 	Limits Limits
+	// Shared is set if the Runtime gives sandboxes a shared volume, and nil
+	// otherwise. States and Runtime then need more than their interfaces; see
+	// SharedConfig.
+	Shared *SharedConfig
+	// SnapshotRetention is how long the snapshots of SharedConfig are kept (30
+	// days). They also expire without Shared, as there may be some from before.
+	SnapshotRetention time.Duration
 
 	// SweepInterval (1 min) is how often Run looks for lost, idle and orphaned
 	// sandboxes, and CollectInterval (1 h) how often it goes through the
@@ -50,6 +57,10 @@ type Manager struct {
 	// orphans tells when sandboxes without a state record were first seen, by
 	// UID. Only reconcile uses it, which never runs twice at the same time.
 	orphans map[string]time.Time
+	// janitors has the names of the janitors that are starting or working. Others
+	// are left over from an earlier Manager.
+	janitorsMu sync.Mutex
+	janitors   map[string]struct{}
 	// takeoverTimeout is the constant of that name except in tests.
 	takeoverTimeout time.Duration
 
@@ -74,8 +85,18 @@ func New(config Config) (*Manager, error) {
 		return nil, fmt.Errorf("%w: Secret is shorter than 32 bytes", ErrInvalidArgument)
 	case config.Writer == "":
 		return nil, fmt.Errorf("%w: Writer is required", ErrInvalidArgument)
+	case config.SnapshotRetention < 0:
+		return nil, fmt.Errorf("%w: SnapshotRetention is negative", ErrInvalidArgument)
 	}
 	config.Limits = config.Limits.WithDefaults()
+	if config.Shared != nil {
+		shared, err := config.Shared.complete(config)
+		if err != nil {
+			return nil, err
+		}
+		config.Shared = shared
+	}
+	config.SnapshotRetention = cmp.Or(config.SnapshotRetention, 30*24*time.Hour)
 	config.SweepInterval = cmp.Or(config.SweepInterval, time.Minute)
 	config.CollectInterval = cmp.Or(config.CollectInterval, time.Hour)
 	if config.Now == nil {
@@ -88,6 +109,7 @@ func New(config Config) (*Manager, error) {
 		stop:            stop,
 		takeoverTimeout: takeoverTimeout,
 		starting:        map[sessionName]struct{}{},
+		janitors:        map[string]struct{}{},
 		sessions:        map[sessionName]*session{},
 	}, nil
 }

@@ -55,9 +55,15 @@ func hash(key string) string {
 // newEnv returns an API on a Manager on fakes. It is not ready yet.
 func newEnv(t *testing.T) *env {
 	t.Helper()
+	return newSharedEnv(t, nil)
+}
+
+func newSharedEnv(t *testing.T, shared *hakoniwa.SharedConfig) *env {
+	t.Helper()
 	store := fake.NewStore()
 	t.Cleanup(store.Close)
 	runtime := &slowRuntime{Runtime: fake.NewRuntime(t.TempDir())}
+	runtime.SharedDir = t.TempDir()
 	t.Cleanup(func() { must(t, runtime.Close()) })
 	manager, err := hakoniwa.New(hakoniwa.Config{
 		States:  objstate.New(store),
@@ -65,6 +71,7 @@ func newEnv(t *testing.T) *env {
 		Runtime: runtime,
 		Secret:  bytes.Repeat([]byte("s"), 32),
 		Writer:  "test",
+		Shared:  shared,
 	})
 	must(t, err)
 	api, err := httpapi.New(map[string]string{"acme": hash(acmeKey), "other": hash(otherKey)})
@@ -365,6 +372,23 @@ func TestNewRefusesKeys(t *testing.T) {
 	} {
 		if _, err := httpapi.New(keys); err == nil {
 			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+// Callers need it to mount the directory, and without the volume there is none.
+func TestSharedSubPath(t *testing.T) {
+	t.Parallel()
+	for _, shared := range []*hakoniwa.SharedConfig{nil, {}} {
+		e := newSharedEnv(t, shared)
+		e.api.SetManager(e.manager)
+		created := e.want(200, "PUT", path, "{}")
+		var want any
+		if shared != nil {
+			want = fmt.Sprintf("sessions/%s/%s/shared", hakoniwa.SessionKey("acme", "thread-42"), created["incarnation"])
+		}
+		if got := e.want(200, "GET", path, ""); created["shared_subpath"] != want || got["shared_subpath"] != want {
+			t.Errorf("shared_subpath = %v, then %v, want %v", created["shared_subpath"], got["shared_subpath"], want)
 		}
 	}
 }

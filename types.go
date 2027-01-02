@@ -163,9 +163,12 @@ type PresignedRequest struct {
 type SandboxSpec struct {
 	Namespace  string
 	SessionKey string
-	Epoch      int64
-	Template   string
-	Env        map[string]string
+	// Incarnation separates what sessions with the same key, one after the other,
+	// have on the shared volume. Without that volume it has no effect.
+	Incarnation string
+	Epoch       int64
+	Template    string
+	Env         map[string]string
 	// Token is the PodToken the in-sandbox agent must require.
 	Token string
 }
@@ -182,6 +185,8 @@ type SandboxRef struct {
 	// Address is where the in-sandbox agent listens, such as the Pod IP.
 	Address   string
 	CreatedAt time.Time
+	// SharedSubPath is the SharedSubPath that the sandbox has mounted, if any.
+	SharedSubPath string
 	// Stopped means that the sandbox has ended and its contents are lost. All
 	// that is left to do is to delete it.
 	Stopped bool

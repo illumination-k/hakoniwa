@@ -5,11 +5,13 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 
 	"github.com/illumination-k/hakoniwa"
 	"github.com/illumination-k/hakoniwa/archive"
+	"github.com/illumination-k/hakoniwa/runtime/kube"
 	"github.com/illumination-k/hakoniwa/statestore/objstate"
 )
 
@@ -35,10 +38,28 @@ func (s *session) losePod() {
 }
 
 // layer1 runs a script in the role of the program that the sessions work for. It
-// is not a part of Hakoniwa, so this is a Pod that Hakoniwa knows nothing about.
-// It has the directories of the session, but may write where the session may not,
-// and the other way round. The script must exit with 0.
+// has the directories of the session, but may write where the session may not, and
+// the other way round.
 func (s *session) layer1(script string) {
+	s.t.Helper()
+	s.runPod(
+		script,
+		corev1.VolumeMount{Name: "shared", MountPath: "/shared/user", SubPath: "user-shared"},
+		corev1.VolumeMount{Name: "shared", MountPath: "/shared/session", SubPath: s.sharedSubPath, ReadOnly: true},
+	)
+}
+
+// inspect runs a script with the directory of the session at /left. It is mounted
+// itself, as everywhere else: on the NFS server of these tests, user 1000 gets I/O
+// errors when looking it up from the top of the volume.
+func (s *session) inspect(script string) {
+	s.t.Helper()
+	s.runPod(script, corev1.VolumeMount{Name: "shared", MountPath: "/left", SubPath: s.sharedSubPath, ReadOnly: true})
+}
+
+// runPod runs a script, which must exit with 0, in a Pod that Hakoniwa knows
+// nothing about.
+func (s *session) runPod(script string, mounts ...corev1.VolumeMount) {
 	s.t.Helper()
 	pods := cluster.CoreV1().Pods(sandboxNamespace)
 	pod, err := pods.Create(s.t.Context(), &corev1.Pod{
@@ -58,10 +79,7 @@ func (s *session) layer1(script string) {
 				Image:                    "hakoniwa-sandbox:e2e",
 				Command:                  []string{"bash", "-exc", script},
 				TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-				VolumeMounts: []corev1.VolumeMount{
-					{Name: "shared", MountPath: "/shared/user", SubPath: "user-shared"},
-					{Name: "shared", MountPath: "/shared/session", SubPath: "sessions/" + hakoniwa.SessionKey(namespace, s.id) + "/shared", ReadOnly: true},
-				},
+				VolumeMounts:             mounts,
 				SecurityContext: &corev1.SecurityContext{
 					AllowPrivilegeEscalation: new(false),
 					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
@@ -105,8 +123,17 @@ func (s *session) archived(gen int64) []string {
 		}
 		layers = append(layers, &content)
 	}
+	return s.entries(layers, archive.Root)
+}
+
+// entries returns what the layers of an archive contain.
+func (s *session) entries(layers []io.Reader, root string) []string {
+	s.t.Helper()
 	dir := s.t.TempDir()
-	_, err = archive.ExtractLayers(s.t.Context(), layers, dir, archive.Options{})
+	// Read-only directories would be in the way of the cleanup of TempDir, which
+	// runs after this one.
+	s.t.Cleanup(func() { makeRemovable(s.t, dir) })
+	_, err := archive.ExtractLayers(s.t.Context(), layers, dir, archive.Options{Root: root})
 	must(s.t, err)
 	var entries []string
 	// This does not follow symlinks.
@@ -119,6 +146,25 @@ func (s *session) archived(gen int64) []string {
 		return err
 	}))
 	return entries
+}
+
+// makeRemovable gives the owner access to everything in dir.
+func makeRemovable(t *testing.T, dir string) {
+	t.Helper()
+	// WalkDir reads a directory only after the call for it.
+	must(t, filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		switch entry.Type() {
+		case fs.ModeDir:
+			return os.Chmod(path, 0o700) //nolint:gosec // a directory
+		case 0:
+			return os.Chmod(path, 0o600) //nolint:gosec // nobody else uses dir
+		default:
+			return nil // above all symlinks, which Chmod would follow
+		}
+	}))
 }
 
 // S1: /shared/session outlives the Pod, and the workspace still does not.
@@ -202,7 +248,8 @@ func TestSharedPermissions(t *testing.T) {
 }
 
 // S4: layer 1 picks up what a session left for it and publishes it to all
-// sessions. It can do so even after the session is destroyed.
+// sessions. It can do so even after the session is destroyed, as long as its data
+// is retained.
 func TestSharedPromotion(t *testing.T) {
 	needSharedVolume(t)
 	s, other := newSession(t), newSession(t)
@@ -216,9 +263,108 @@ func TestSharedPromotion(t *testing.T) {
 		cp -P /shared/session/result /shared/user/` + s.id)
 	other.wantOutput("cat /shared/user/"+s.id, "result\n")
 
-	s.call(204, "DELETE", "?retain_seconds=0", nil, nil)
+	s.call(204, "DELETE", "?retain_seconds=600", nil, nil)
 	s.layer1(`[ "$(cat /shared/session/result)" = result ]`)
-	// The directory belongs to the ID, not to the incarnation.
+	// The directory belongs to the incarnation, not to the ID.
+	before := s.sharedSubPath
+	s.call(204, "DELETE", "?retain_seconds=0", nil, nil)
 	s.ensure("created", object{})
-	s.wantOutput("ls -A; cat /shared/session/result", "result\n")
+	if s.sharedSubPath == before {
+		t.Errorf("the next incarnation has the same directory %s", before)
+	}
+	s.wantOutput("ls -A /shared/session", "")
+}
+
+// sweptKey returns the key of the pending record or the snapshot of the session,
+// without its suffix.
+func (s *session) sweptKey(kind string) string {
+	return "_hakoniwa/" + kind + "/" + namespace + "/" + strings.TrimSuffix(strings.TrimPrefix(s.sharedSubPath, "sessions/"), "/shared")
+}
+
+// waitSwept waits for a janitor to finish with the session.
+func (s *session) waitSwept() {
+	s.t.Helper()
+	store := openStore(s.t)
+	eventually(s.t, "the sweep", 3*time.Minute, func() bool {
+		objects, err := store.List(s.t.Context(), s.sweptKey("pending-sweeps"))
+		must(s.t, err)
+		return len(objects) == 0
+	})
+}
+
+// sweepAnother returns once a janitor has run for a session destroyed after this
+// call, and so has had its chance with all others.
+func sweepAnother(t *testing.T) {
+	t.Helper()
+	s := newSession(t)
+	s.ensure("created", object{})
+	s.call(204, "DELETE", "?retain_seconds=0", nil, nil)
+	s.waitSwept()
+}
+
+// W1: what a destroyed session leaves is replaced by a snapshot without secrets.
+func TestSharedIsSwept(t *testing.T) {
+	needSharedVolume(t)
+	s := newSession(t)
+	s.ensure("created", object{})
+	s.run("", `
+		cd /shared/session
+		echo result > result; echo SECRET=1 > .env; mkdir .ssh closed; echo key > .ssh/id_rsa
+		echo hidden > closed/file; ln -s /etc/passwd link; chmod 0 closed/file closed`)
+	s.call(204, "DELETE", "?retain_seconds=0", nil, nil)
+	s.waitSwept()
+
+	s.inspect(`left="$(ls -A /left)"; [ -z "$left" ]`)
+	store := openStore(t)
+	document, err := store.Get(t.Context(), s.sweptKey("shared-snapshots")+".json")
+	must(t, err)
+	var metadata struct {
+		SessionID   string `json:"session_id"`
+		ArchivePath string `json:"archive_path"`
+		Bytes       int64
+	}
+	must(t, json.Unmarshal(document, &metadata))
+	snapshot, err := store.Get(t.Context(), metadata.ArchivePath)
+	must(t, err)
+	if got, want := s.entries([]io.Reader{bytes.NewReader(snapshot)}, "shared"), []string{"closed", "closed/file", "link", "result"}; !slices.Equal(got, want) {
+		t.Errorf("the snapshot has %q, want %q", got, want)
+	}
+	info, err := store.Head(t.Context(), metadata.ArchivePath)
+	must(t, err)
+	if metadata.SessionID != s.id || metadata.Bytes != info.Size {
+		t.Errorf("metadata = %s, for %d bytes", document, info.Size)
+	}
+	// Janitors do not stay.
+	eventually(t, "the janitor to go", time.Minute, func() bool {
+		pods, err := cluster.CoreV1().Pods(sandboxNamespace).List(t.Context(), metav1.ListOptions{LabelSelector: kube.LabelRole + "=" + kube.RoleJanitor})
+		must(t, err)
+		return len(pods.Items) == 0
+	})
+}
+
+// W2: as long as the data of a session is retained, so is its directory.
+func TestSharedIsRetained(t *testing.T) {
+	needSharedVolume(t)
+	s := newSession(t)
+	s.ensure("created", object{})
+	s.run("", "echo result > /shared/session/result")
+	s.call(204, "DELETE", "?retain_seconds=600", nil, nil)
+	sweepAnother(t)
+	s.inspect(`[ "$(cat /left/result)" = result ]`)
+}
+
+// W3: a session that was brought back keeps its directory.
+func TestSharedSurvivesReattaching(t *testing.T) {
+	needSharedVolume(t)
+	s := newSession(t)
+	s.ensure("created", object{})
+	s.run("", "echo result > /shared/session/result")
+	before := s.sharedSubPath
+	s.call(204, "DELETE", "", nil, nil)
+	s.ensure("reattached", object{"on_destroyed": "reattach"})
+	sweepAnother(t)
+	s.wantOutput("cat /shared/session/result", "result\n")
+	if s.sharedSubPath != before {
+		t.Errorf("subPath = %s, before %s", s.sharedSubPath, before)
+	}
 }

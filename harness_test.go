@@ -38,6 +38,8 @@ type env struct {
 	// created has the creation time of sandboxes by UID; see clockedRuntime.
 	created       sync.Map
 	sweepInterval time.Duration
+	shared        *hakoniwa.SharedConfig
+	retention     time.Duration
 }
 
 func (e *env) now() time.Time { return time.Now().Add(time.Duration(e.ahead.Load())) }
@@ -66,13 +68,16 @@ func (e *env) restart() {
 	m, err := hakoniwa.New(hakoniwa.Config{
 		States:  faultyStates{objstate.New(faultyBucket{e.store, e.faults}), e.faults},
 		Objects: faultyObjects{e.store, e.faults},
-		Runtime: faultyRuntime{clockedRuntime{e.runtime, e}, e.faults},
+		Runtime: faultyRuntime{clockedRuntime{e.runtime, e}, e.runtime, e.faults},
 		Secret:  bytes.Repeat([]byte("s"), 32),
 		Writer:  "test",
 		Limits:  e.limits,
 		Now:     e.now,
 
 		SweepInterval: e.sweepInterval,
+		Shared:        e.shared,
+
+		SnapshotRetention: e.retention,
 	})
 	must(e.t, err)
 	e.Manager = m

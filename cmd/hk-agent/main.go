@@ -4,6 +4,9 @@
 // It executes commands and checkpoints the workspace for the coordinator. See
 // package agentapi for the protocol and the environment variables.
 //
+// "hk-agent janitor" cleans up the shared volume instead, in a Pod of its own that
+// runs nothing else.
+//
 // "hk-agent install <path>" copies the program itself to path. This is how an
 // init container brings it into a sandbox whose image does not have it.
 package main
@@ -30,8 +33,11 @@ import (
 
 func main() {
 	f := run
-	if len(os.Args) == 3 && os.Args[1] == "install" {
+	switch {
+	case len(os.Args) == 3 && os.Args[1] == "install":
 		f = func() error { return install(os.Args[2]) }
+	case len(os.Args) == 2 && os.Args[1] == "janitor":
+		f = runJanitor
 	}
 	if err := f(); err != nil {
 		slog.Error("hk-agent", "error", err)
@@ -56,16 +62,40 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	return serve(a.Handler())
+}
+
+func runJanitor() error {
+	epoch, err := strconv.ParseInt(os.Getenv(agentapi.EnvEpoch), 10, 64)
+	if err != nil {
+		return fmt.Errorf("%s: %w", agentapi.EnvEpoch, err)
+	}
+	j, err := agent.NewJanitor(agent.JanitorConfig{
+		Credentials: agentapi.Credentials{
+			Token:      os.Getenv(agentapi.EnvPodToken),
+			SessionKey: os.Getenv(agentapi.EnvSessionKey),
+			Epoch:      epoch,
+		},
+		SessionsDir: os.Getenv(agentapi.EnvSessionsDir),
+		ArchiveDir:  os.Getenv(agentapi.EnvArchiveDir),
+	})
+	if err != nil {
+		return err
+	}
+	return serve(j.Handler())
+}
+
+// serve returns once the process is asked to end.
+func serve(handler http.Handler) error {
 	addr := os.Getenv(agentapi.EnvListenAddr)
 	if addr == "" {
 		addr = agentapi.DefaultListenAddr
 	}
-
 	// PID 1 ignores SIGTERM unless it handles it, which would delay the
 	// deletion of every Pod by the whole grace period.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	server := &http.Server{Addr: addr, Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	context.AfterFunc(ctx, func() { _ = server.Close() })
 	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err

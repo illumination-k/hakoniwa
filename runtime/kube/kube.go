@@ -21,6 +21,7 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 
 	"github.com/illumination-k/hakoniwa"
+	"github.com/illumination-k/hakoniwa/internal/agentapi"
 	"github.com/illumination-k/hakoniwa/runtime/agentboot"
 )
 
@@ -140,6 +141,9 @@ func New(client kubernetes.Interface, config Config) (*Runtime, error) {
 // failure the Pod may exist; ListSandboxes finds it.
 func (r *Runtime) CreateSandbox(ctx context.Context, spec hakoniwa.SandboxSpec) (*hakoniwa.SandboxRef, error) {
 	if r.config.SharedVolume {
+		if spec.Incarnation == "" {
+			return nil, errors.New("kube: the shared volume needs the incarnation")
+		}
 		if err := r.ensureUserVolume(ctx, spec.Namespace); err != nil {
 			return nil, err
 		}
@@ -150,6 +154,11 @@ func (r *Runtime) CreateSandbox(ctx context.Context, spec hakoniwa.SandboxSpec) 
 	if err != nil {
 		return nil, fmt.Errorf("kube: create pod: %w", err)
 	}
+	return r.waitReady(ctx, pod, agentapi.Credentials{Token: spec.Token, SessionKey: spec.SessionKey, Epoch: spec.Epoch})
+}
+
+// waitReady returns once the agent in a new Pod answers.
+func (r *Runtime) waitReady(ctx context.Context, pod *corev1.Pod, credentials agentapi.Credentials) (*hakoniwa.SandboxRef, error) {
 	name, uid := pod.Name, pod.UID
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
@@ -160,7 +169,7 @@ func (r *Runtime) CreateSandbox(ctx context.Context, spec hakoniwa.SandboxSpec) 
 			return nil, fmt.Errorf("kube: pod %s is not ready (%s): %w", name, status, ctx.Err())
 		case <-ticker.C:
 		}
-		pod, err = r.pods.Get(ctx, name, metav1.GetOptions{})
+		pod, err := r.pods.Get(ctx, name, metav1.GetOptions{})
 		switch {
 		case apierrors.IsNotFound(err) || err == nil && pod.UID != uid:
 			return nil, fmt.Errorf("kube: pod %s was deleted while starting", name)
@@ -178,7 +187,7 @@ func (r *Runtime) CreateSandbox(ctx context.Context, spec hakoniwa.SandboxSpec) 
 		if err != nil {
 			return nil, err
 		}
-		if err := r.probe(ctx, ref, spec.Token); err != nil {
+		if err := r.probe(ctx, ref, credentials); err != nil {
 			status += ", agent does not answer: " + err.Error()
 			continue
 		}
@@ -186,10 +195,14 @@ func (r *Runtime) CreateSandbox(ctx context.Context, spec hakoniwa.SandboxSpec) 
 	}
 }
 
-func (r *Runtime) probe(ctx context.Context, ref *hakoniwa.SandboxRef, token string) error {
+// probe returns nil if the agent of this very Pod answers and accepts the
+// credentials.
+func (r *Runtime) probe(ctx context.Context, ref *hakoniwa.SandboxRef, credentials agentapi.Credentials) error {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	return agentboot.Probe(ctx, r, ref, token)
+	signed := *ref
+	signed.SessionKey = credentials.SessionKey // a janitor has its name there, which its ref lacks
+	return agentboot.Probe(ctx, r, &signed, credentials.Token)
 }
 
 // DeleteSandbox implements hakoniwa.Runtime. It does not wait for the end of
@@ -212,6 +225,10 @@ func (r *Runtime) ListSandboxes(ctx context.Context) ([]*hakoniwa.SandboxRef, er
 	if err != nil {
 		return nil, fmt.Errorf("kube: list pods: %w", err)
 	}
+	return newRefs(pods), nil
+}
+
+func newRefs(pods *corev1.PodList) []*hakoniwa.SandboxRef {
 	refs := make([]*hakoniwa.SandboxRef, 0, len(pods.Items))
 	for i := range pods.Items {
 		ref, err := newRef(&pods.Items[i])
@@ -221,7 +238,7 @@ func (r *Runtime) ListSandboxes(ctx context.Context) ([]*hakoniwa.SandboxRef, er
 		}
 		refs = append(refs, ref)
 	}
-	return refs, nil
+	return refs
 }
 
 // AgentClient implements hakoniwa.Runtime by connecting to the Pod IP.
@@ -246,6 +263,8 @@ func newRef(pod *corev1.Pod) (*hakoniwa.SandboxRef, error) {
 		Address:    pod.Status.PodIP,
 		CreatedAt:  pod.CreationTimestamp.UTC(),
 		Stopped:    stopped(pod),
+
+		SharedSubPath: sharedSubPath(pod),
 	}, nil
 }
 

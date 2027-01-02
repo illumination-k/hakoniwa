@@ -139,7 +139,10 @@ func (c *config) manager(ctx context.Context, client kubernetes.Interface, hostn
 		// before, whose last writes may still be on their way.
 		Writer:        hostname + "-" + rand.Text()[:8],
 		Limits:        c.limits(),
+		Shared:        c.shared(),
 		SweepInterval: time.Duration(c.SweepIntervalSeconds) * time.Second,
+
+		SnapshotRetention: c.snapshotRetention(),
 	}, nil
 }
 

@@ -90,7 +90,7 @@ func createSettledLayer(ctx context.Context, dir, tempDir string, base *Index, o
 }
 
 func createLayer(ctx context.Context, dir, tempDir string, base *Index, opts Options, merge mergePolicy) (*Layer, *tree, error) {
-	if err := opts.checkLimits(); err != nil {
+	if err := opts.check(); err != nil {
 		return nil, nil, err
 	}
 	if err := checkPatterns(opts.Patterns); err != nil {
@@ -160,7 +160,7 @@ func (t *tree) write(ctx context.Context, dir, tempDir string, number int, delet
 		return nil, err
 	}
 	stream := &limitWriter{w: frames, kind: LimitBytes, limit: opts.MaxBytes}
-	w := layerWriter{root: root, stream: stream, tar: tar.NewWriter(stream)}
+	w := layerWriter{root: root, prefix: opts.Root + "/", stream: stream, tar: tar.NewWriter(stream)}
 	if err = w.addDeleted(deleted); err != nil {
 		return nil, err
 	}
@@ -184,6 +184,7 @@ func (t *tree) write(ctx context.Context, dir, tempDir string, number int, delet
 
 type layerWriter struct {
 	root   *os.Root
+	prefix string       // of the names of all entries
 	stream *limitWriter // what tar writes to
 	tar    *tar.Writer
 }
@@ -208,7 +209,7 @@ func (w *layerWriter) add(ctx context.Context, rel string, e *entry) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	name := Root + "/" + rel
+	name := w.prefix + rel
 	w.stream.entry = name
 	header := &tar.Header{Format: tar.FormatPAX, Name: name, Mode: e.perm()}
 	switch {
@@ -226,7 +227,7 @@ func (w *layerWriter) add(ctx context.Context, rel string, e *entry) error {
 		return w.tar.WriteHeader(header)
 	case e.first != rel:
 		header.Typeflag = tar.TypeLink
-		header.Linkname = Root + "/" + e.first
+		header.Linkname = w.prefix + e.first
 		return w.tar.WriteHeader(header)
 	default:
 		header.Typeflag = tar.TypeReg

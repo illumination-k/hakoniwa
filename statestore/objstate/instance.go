@@ -14,7 +14,7 @@ import (
 
 // instanceKey is where a bucket says whose it is. It cannot collide with a
 // namespace, which never has an underscore.
-const instanceKey = "_hakoniwa/instance.json"
+const instanceKey = hakoniwa.InternalPrefix + "instance.json"
 
 const instanceFormat = "hakoniwa.instance/v1"
 

@@ -305,12 +305,13 @@ func (s *session) startSandbox(ctx context.Context, now contents, gen int64) (*S
 	defer cancel()
 	epoch := now.rec.EpochIssued
 	ref, err := config.Runtime.CreateSandbox(startCtx, SandboxSpec{
-		Namespace:  s.name.namespace,
-		SessionKey: s.key,
-		Epoch:      epoch,
-		Template:   now.rec.Spec.Template,
-		Env:        maps.Clone(now.rec.Spec.Env),
-		Token:      PodToken(config.Secret, s.key, epoch),
+		Namespace:   s.name.namespace,
+		SessionKey:  s.key,
+		Incarnation: now.rec.Incarnation,
+		Epoch:       epoch,
+		Template:    now.rec.Spec.Template,
+		Env:         maps.Clone(now.rec.Spec.Env),
+		Token:       PodToken(config.Secret, s.key, epoch),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: start: %w", ErrSandboxUnavailable, err)
