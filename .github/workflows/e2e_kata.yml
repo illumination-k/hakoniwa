@@ -34,12 +34,17 @@ jobs:
         run: |
           sudo modprobe -a nfsv4 vhost_vsock vhost_net
           ls -l /dev/kvm /dev/vhost-vsock /dev/vhost-net
-          df -h /
 
       - name: Create kind cluster
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           cluster_name: hakoniwa-e2e
+
+      # Kata asks systemd for cgroups over D-Bus, which nodes of kind lack.
+      - name: Install D-Bus in the node
+        run: |
+          docker exec hakoniwa-e2e-control-plane sh -c \
+            "apt-get update -q && apt-get install -qy --no-install-recommends dbus && systemctl start dbus.socket"
 
       - name: Install Kata Containers
         env:
@@ -49,8 +54,10 @@ jobs:
             --version "${KATA_VERSION}" --namespace kube-system --wait --timeout 15m \
             --set shims.disableAll=true --set shims.qemu-runtime-rs.enabled=true
           kubectl wait --for=condition=Ready node --all --timeout=300s
-          kubectl get runtimeclasses
-          df -h /
+          kubectl run kernel --image=busybox:1.37.0 --restart=Never \
+            --overrides='{"spec": {"runtimeClassName": "kata-qemu-runtime-rs"}}' -- uname -a
+          kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/kernel --timeout=120s
+          kubectl logs kernel
 
       - name: Run e2e
         env:
@@ -61,7 +68,7 @@ jobs:
       - name: Show cluster state
         if: failure()
         run: |
-          df -h /
+          kubectl describe pod kernel
           kubectl get pods,jobs,events -A -o wide
           kubectl logs -n kube-system -l app.kubernetes.io/name=kata-deploy --all-containers --tail=100
           kubectl describe pods -n hakoniwa-sandboxes | grep -v TOKEN
