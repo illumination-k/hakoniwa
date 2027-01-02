@@ -26,6 +26,9 @@ type Config struct {
 	Credentials agentapi.Credentials
 	// WorkspaceDir is what checkpoints contain.
 	WorkspaceDir string
+	// WorkspaceReused tells that WorkspaceDir may have files of an earlier
+	// sandbox. They are removed before anything uses the workspace.
+	WorkspaceReused bool
 	// TmpDir is the TMPDIR of commands. It is not part of checkpoints.
 	TmpDir string
 	// ArchiveDir holds an archive while it is transferred.
@@ -50,6 +53,9 @@ type Agent struct {
 	preparing bool
 	execs     []*execution // the most recent ones, oldest first
 	staged    *stagedArchive
+	// stale is set while the workspace may have files of an earlier sandbox.
+	// Only the operation in progress may use it.
+	stale bool
 }
 
 // stagedArchive is a prepared checkpoint.
@@ -84,7 +90,7 @@ func New(config Config) (*Agent, error) {
 			return nil, fmt.Errorf("agent: %s and the workspace %s overlap", dir, config.WorkspaceDir)
 		}
 	}
-	return &Agent{config: config, storage: newStorageClient()}, nil
+	return &Agent{config: config, storage: newStorageClient(), stale: config.WorkspaceReused}, nil
 }
 
 func contains(dir, path string) bool {
@@ -152,6 +158,20 @@ func (a *Agent) stopProcesses(ctx context.Context) error {
 			Message: "stop leftover processes: " + err.Error(),
 		}
 	}
+	return nil
+}
+
+// discardStale empties a reused workspace before its first use. It is not done
+// when the agent starts: the sandbox that this one is to replace may be on the
+// same directory, and goes on with it if this one never gets to do anything.
+func (a *Agent) discardStale() error {
+	if !a.stale {
+		return nil
+	}
+	if err := clearDir(a.config.WorkspaceDir); err != nil {
+		return fmt.Errorf("remove the files of an earlier sandbox: %w", err)
+	}
+	a.stale = false
 	return nil
 }
 

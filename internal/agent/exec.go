@@ -70,6 +70,9 @@ func (a *Agent) runExec(ctx context.Context, e *execution, req agentapi.ExecRequ
 	// The previous exec already did this. Make sure, as it may have failed.
 	err := a.stopProcesses(ctx)
 	if err == nil {
+		err = a.discardStale()
+	}
+	if err == nil {
 		err = a.runCommand(ctx, req, &result)
 	}
 	if err != nil {

@@ -21,6 +21,7 @@ func TestConfigFromEnv(t *testing.T) {
 		"HK_WORKSPACE_DIR=/workspace",
 		"HK_TMP_DIR=/tmp",
 		"HK_ARCHIVE_DIR=/archive",
+		"HK_WORKSPACE_REUSED=true",
 		"OPTIONS=a=b",
 	})
 	if err != nil {
@@ -31,6 +32,9 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 	if config.WorkspaceDir != "/workspace" || config.TmpDir != "/tmp" || config.ArchiveDir != "/archive" {
 		t.Errorf("directories = %q, %q, %q", config.WorkspaceDir, config.TmpDir, config.ArchiveDir)
+	}
+	if !config.WorkspaceReused {
+		t.Error("the workspace does not count as reused")
 	}
 	// Commands must not see the token.
 	if want := []string{"PATH=/bin", "OPTIONS=a=b"}; !slices.Equal(config.Env, want) {

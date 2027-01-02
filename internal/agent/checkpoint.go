@@ -28,6 +28,9 @@ func (a *Agent) prepare(ctx context.Context, req agentapi.PrepareRequest) (*agen
 	if err := a.stopProcesses(ctx); err != nil {
 		return nil, err
 	}
+	if err := a.discardStale(); err != nil {
+		return nil, err
+	}
 	file, err := archive.Create(ctx, a.config.WorkspaceDir, a.config.ArchiveDir, archive.Options{
 		MaxBytes: req.MaxBytes,
 		MaxFiles: req.MaxFiles,

@@ -49,6 +49,7 @@ func (a *Agent) restore(ctx context.Context, req agentapi.RestoreRequest) error 
 	if err := clearDir(a.config.WorkspaceDir); err != nil {
 		return err
 	}
+	a.stale = false
 	if err := archive.Extract(ctx, file, a.config.WorkspaceDir, archive.Options{MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles}); err != nil {
 		return archiveError(err)
 	}

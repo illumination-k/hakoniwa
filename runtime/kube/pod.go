@@ -97,6 +97,9 @@ func (c Config) pod(spec hakoniwa.SandboxSpec) *corev1.Pod {
 	if c.RuntimeClassName != "" {
 		pod.Spec.RuntimeClassName = &c.RuntimeClassName
 	}
+	if c.WorkspaceBacking == BackingUserVolume {
+		useUserVolume(pod, spec)
+	}
 	return pod
 }
 

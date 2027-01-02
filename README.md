@@ -189,6 +189,24 @@ URLs; it has no storage credentials. What callers should know:
   of memory, the sandbox is lost and with it everything since the last
   checkpoint.
 
+## Workspaces on a user volume (experimental)
+
+With `workspace_backing: user_volume`, workspaces are not on an `emptyDir` but on
+one ReadWriteMany volume per Hakoniwa namespace: the claim `hk-user-<namespace>`,
+created with `user_volume_storage_class` (required) and `user_volume_size`
+(100Gi), with the directory `sessions/<session key>` for every session.
+Checkpoints stay what a session is resumed from: a new sandbox removes what it
+finds in the directory. The default, `ephemeral`, has none of these weaknesses:
+
+- **A failed restore can damage the session.** The old and the new sandbox have
+  the same directory. If a restore fails after it began to extract, or the server
+  dies before the switch, the session goes on with the wrong files, and the next
+  checkpoint saves them. Restore a generation explicitly after such a failure.
+- **Nothing deletes the files**, not even `Destroy` with `retain_seconds=0`. This
+  includes secrets that checkpoints leave out. Delete them or the claim by hand.
+- A sandbox on a node that is cut off can still write to the directory.
+- `workspace_volume_size` does not apply: one session can fill the volume of all.
+
 ## Limits
 
 Values marked with a setting can be changed in the server configuration; the
@@ -348,7 +366,8 @@ optional.
 `test/e2e/run.sh` deploys the server, RustFS and Azurite into a
 [kind](https://kind.sigs.k8s.io/) cluster and runs the Go tests in `test/e2e`
 (build tag `e2e`) against it: all of them on RustFS, the checkpoint part again
-on Azurite. Sandboxes use runc there, so it says nothing about Kata. CI runs it
+on Azurite, and all of them again with user volumes. Those are on an NFS server
+in the cluster, so the host needs the kernel modules `nfs` and `nfsv4`. Sandboxes use runc there, so it says nothing about Kata. CI runs it
 whenever the code, images or manifests change.
 
 ```bash

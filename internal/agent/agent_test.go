@@ -38,12 +38,19 @@ type sandbox struct {
 
 func newSandbox(t *testing.T) *sandbox {
 	t.Helper()
+	return newSandboxOn(t, t.TempDir(), false)
+}
+
+func newSandboxOn(t *testing.T, workspace string, reused bool) *sandbox {
+	t.Helper()
 	s := &sandbox{config: agent.Config{
 		Credentials:  agentapi.Credentials{Token: "token", SessionKey: "key", Epoch: 1},
-		WorkspaceDir: t.TempDir(),
+		WorkspaceDir: workspace,
 		TmpDir:       t.TempDir(),
 		ArchiveDir:   t.TempDir(),
 		Env:          []string{"PATH=" + os.Getenv("PATH"), "BASE=base"},
+
+		WorkspaceReused: reused,
 	}}
 	s.config.StopProcesses = func(context.Context) error {
 		s.stops.Add(1)
@@ -384,6 +391,57 @@ func TestCheckpointAndRestore(t *testing.T) {
 	}
 	if r := target.run(t, shell("e1", "cat file")); string(r.Stdout) != "content" {
 		t.Errorf("restored file = %q, want content", r.Stdout)
+	}
+}
+
+// What an earlier sandbox left is gone once the workspace is used, and not
+// before: until then that sandbox may still be the active one.
+func TestReusedWorkspace(t *testing.T) {
+	for name, use := range map[string]func(*testing.T, *sandbox){
+		"exec": func(t *testing.T, s *sandbox) {
+			if r := s.run(t, shell("e1", "ls -A; touch new")); len(r.Stdout) != 0 {
+				t.Errorf("the first command sees %q", r.Stdout)
+			}
+			if r := s.run(t, shell("e2", "ls -A")); string(r.Stdout) != "new\n" {
+				t.Errorf("the second command sees %q, want what the first one wrote", r.Stdout)
+			}
+		},
+		"checkpoint": func(t *testing.T, s *sandbox) {
+			if p := s.prepare(t, "op"); !p.Empty {
+				t.Errorf("checkpoint = %+v, want it to be empty", p)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			old := newSandbox(t)
+			old.write(t, "stale", "x")
+			s := newSandboxOn(t, old.config.WorkspaceDir, true)
+			_, err := s.Status(t.Context())
+			must(t, err)
+			wantCode(t, "restore", s.Restore(t.Context(), agentapi.RestoreRequest{
+				URL: "http://storage.invalid", SHA256: strings.Repeat("0", 64), Bytes: 1, MaxBytes: 1, MaxFiles: maxFiles,
+			}), agentapi.CodeStorage)
+			if !old.exists("stale") {
+				t.Error("files are gone although the workspace was not used")
+			}
+			use(t, s)
+			if s.exists("stale") {
+				t.Error("files of the earlier sandbox are left")
+			}
+		})
+	}
+}
+
+func TestRestoreIntoReusedWorkspace(t *testing.T) {
+	old, store := newSandbox(t), newStorage(t)
+	old.write(t, "saved", "x")
+	p := old.prepare(t, "op")
+	must(t, old.CommitUpload(t.Context(), "op", store.presignPut(t, p)))
+	old.write(t, "unsaved", "x")
+	s := newSandboxOn(t, old.config.WorkspaceDir, true)
+	must(t, s.Restore(t.Context(), store.presignGet(t, "archive", p)))
+	if r := s.run(t, shell("e1", "ls -A")); string(r.Stdout) != "saved\n" {
+		t.Errorf("files = %q, want only the archived one", r.Stdout)
 	}
 }
 

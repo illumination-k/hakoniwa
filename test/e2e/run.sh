@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Kubernetes e2e: deploys the server and object storage into a kind cluster and
-# runs the Go tests in this directory against it, first on RustFS, then the
-# checkpoint part again on Azurite. This script only prepares; what is checked
-# is in e2e_test.go.
+# runs the Go tests in this directory against it: on RustFS, then the checkpoint
+# part again on Azurite, and then all of them on RustFS with the workspaces on
+# user volumes. This script only prepares; what is checked is in the tests.
 #
 # Needs Docker, Go, kubectl, openssl and a running kind cluster (kind create
-# cluster), which has to be the current kubectl context.
+# cluster), which has to be the current kubectl context. User volumes are on NFS,
+# so the kernel needs the modules nfs and nfsv4.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -75,17 +76,27 @@ go run ./test/e2e/mkbucket \
 	-s3-endpoint "${HAKONIWA_E2E_S3_ENDPOINT}" -s3-bucket hakoniwa \
 	-azure-container-url "http://127.0.0.1:31000/${AZURE_ACCOUNT_NAME}/hakoniwa"
 
-# use_storage TYPE
-use_storage() {
-	kubectl set env -n hakoniwa-system deployment/hakoniwa-server "HAKONIWA_STORAGE=$1"
+# configure_server NAME=VALUE... sets variables, or removes them with NAME-.
+configure_server() {
+	kubectl set env -n hakoniwa-system deployment/hakoniwa-server "$@"
 	kubectl rollout restart -n hakoniwa-system deployment/hakoniwa-server
 	kubectl rollout status -n hakoniwa-system deployment/hakoniwa-server --timeout=180s
 }
 
 echo "--- RustFS"
-use_storage s3
+configure_server HAKONIWA_STORAGE=s3 HAKONIWA_WORKSPACE_BACKING-
 go test -tags e2e -count=1 -timeout 20m -v ./test/e2e
 
 echo "--- Azurite"
-use_storage azureblob
+configure_server HAKONIWA_STORAGE=azureblob
 go test -tags e2e -count=1 -v -run '^TestCheckpoints$' ./test/e2e
+
+echo "--- RustFS and user volumes"
+kubectl apply -f test/e2e/manifests/nfs.yaml
+kubectl rollout status -n hakoniwa-e2e deployment/nfs-provisioner --timeout=300s
+export HAKONIWA_E2E_WORKSPACE_BACKING=user_volume HAKONIWA_E2E_STORAGE_CLASS=hakoniwa-e2e-nfs
+configure_server HAKONIWA_STORAGE=s3 \
+	"HAKONIWA_WORKSPACE_BACKING=${HAKONIWA_E2E_WORKSPACE_BACKING}" \
+	"HAKONIWA_USER_VOLUME_STORAGE_CLASS=${HAKONIWA_E2E_STORAGE_CLASS}" \
+	HAKONIWA_USER_VOLUME_SIZE=1Gi
+go test -tags e2e -count=1 -timeout 20m -v ./test/e2e

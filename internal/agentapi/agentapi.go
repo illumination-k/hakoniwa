@@ -33,6 +33,9 @@ const (
 	EnvWorkspaceDir = EnvPrefix + "WORKSPACE_DIR"
 	EnvTmpDir       = EnvPrefix + "TMP_DIR"
 	EnvArchiveDir   = EnvPrefix + "ARCHIVE_DIR"
+	// EnvWorkspaceReused is "true" if the workspace may have files of an earlier
+	// sandbox.
+	EnvWorkspaceReused = EnvPrefix + "WORKSPACE_REUSED"
 )
 
 // DefaultListenAddr is where the agent listens unless told otherwise.

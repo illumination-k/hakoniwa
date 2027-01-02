@@ -112,10 +112,11 @@ func configFromEnv(environ []string) (agent.Config, error) {
 			SessionKey: own[agentapi.EnvSessionKey],
 			Epoch:      epoch,
 		},
-		WorkspaceDir:  own[agentapi.EnvWorkspaceDir],
-		TmpDir:        own[agentapi.EnvTmpDir],
-		ArchiveDir:    own[agentapi.EnvArchiveDir],
-		Env:           rest,
-		StopProcesses: agent.StopAllProcesses,
+		WorkspaceDir:    own[agentapi.EnvWorkspaceDir],
+		WorkspaceReused: own[agentapi.EnvWorkspaceReused] == "true",
+		TmpDir:          own[agentapi.EnvTmpDir],
+		ArchiveDir:      own[agentapi.EnvArchiveDir],
+		Env:             rest,
+		StopProcesses:   agent.StopAllProcesses,
 	}, nil
 }

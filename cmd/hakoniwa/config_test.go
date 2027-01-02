@@ -8,6 +8,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
+
+	"github.com/illumination-k/hakoniwa/runtime/kube"
 )
 
 func load(t *testing.T, file string, env map[string]string) (*config, error) {
@@ -53,6 +55,18 @@ api_keys: {acme: aa}
 	}
 	k, err := c.kube("test")
 	if err != nil || k.CPU.String() != "250m" || !k.Memory.IsZero() || k.Namespace != "hakoniwa-sandboxes" {
+		t.Errorf("kube = %+v, %v", k, err)
+	}
+}
+
+func TestWorkspaceBacking(t *testing.T) {
+	t.Parallel()
+	c, err := load(t, "{workspace_backing: user_volume, user_volume_storage_class: nfs, user_volume_size: 5Gi}", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := c.kube("test")
+	if err != nil || k.WorkspaceBacking != kube.BackingUserVolume || k.UserVolumeStorageClass != "nfs" || k.UserVolumeSize.String() != "5Gi" {
 		t.Errorf("kube = %+v, %v", k, err)
 	}
 }

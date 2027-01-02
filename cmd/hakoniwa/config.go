@@ -49,16 +49,23 @@ type config struct {
 
 	// The rest of the sandbox settings and limits have the defaults of
 	// kube.Config and hakoniwa.Limits.
-	SandboxNamespace      string `json:"sandbox_namespace"`
-	SandboxImage          string `json:"sandbox_image"`
-	AgentImage            string `json:"agent_image"`
-	RuntimeClass          string `json:"runtime_class"`
-	SandboxCPU            string `json:"sandbox_cpu"`
-	SandboxMemory         string `json:"sandbox_memory"`
-	WorkspaceVolumeSize   string `json:"workspace_volume_size"`
-	TmpVolumeSize         string `json:"tmp_volume_size"`
-	ArchiveVolumeSize     string `json:"archive_volume_size"`
-	ActiveDeadlineSeconds int64  `json:"active_deadline_seconds"`
+	SandboxNamespace    string `json:"sandbox_namespace"`
+	SandboxImage        string `json:"sandbox_image"`
+	AgentImage          string `json:"agent_image"`
+	RuntimeClass        string `json:"runtime_class"`
+	SandboxCPU          string `json:"sandbox_cpu"`
+	SandboxMemory       string `json:"sandbox_memory"`
+	WorkspaceVolumeSize string `json:"workspace_volume_size"`
+	TmpVolumeSize       string `json:"tmp_volume_size"`
+	ArchiveVolumeSize   string `json:"archive_volume_size"`
+	// WorkspaceBacking is "ephemeral" or "user_volume": one ReadWriteMany volume
+	// per namespace, of this storage class and size, with a directory for every
+	// session.
+	WorkspaceBacking       string `json:"workspace_backing"`
+	UserVolumeStorageClass string `json:"user_volume_storage_class"`
+	UserVolumeSize         string `json:"user_volume_size"`
+
+	ActiveDeadlineSeconds int64 `json:"active_deadline_seconds"`
 
 	MaxWorkspaceBytes        int64 `json:"max_workspace_bytes"`
 	MaxWorkspaceFiles        int64 `json:"max_workspace_files"`
@@ -179,6 +186,9 @@ func (c *config) kube(instanceID string) (kube.Config, error) {
 		AgentImage:       c.AgentImage,
 		RuntimeClassName: c.RuntimeClass,
 		ActiveDeadline:   time.Duration(c.ActiveDeadlineSeconds) * time.Second,
+
+		WorkspaceBacking:       kube.WorkspaceBacking(c.WorkspaceBacking),
+		UserVolumeStorageClass: c.UserVolumeStorageClass,
 	}
 	for _, field := range []struct {
 		name, value string
@@ -189,6 +199,7 @@ func (c *config) kube(instanceID string) (kube.Config, error) {
 		{"workspace_volume_size", c.WorkspaceVolumeSize, &k.WorkspaceSize},
 		{"tmp_volume_size", c.TmpVolumeSize, &k.TmpSize},
 		{"archive_volume_size", c.ArchiveVolumeSize, &k.ArchiveSize},
+		{"user_volume_size", c.UserVolumeSize, &k.UserVolumeSize},
 	} {
 		if field.value == "" {
 			continue
