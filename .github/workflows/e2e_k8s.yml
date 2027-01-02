@@ -39,7 +39,7 @@ concurrency:
 jobs:
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -68,6 +68,11 @@ jobs:
         with:
           cluster_name: hakoniwa-e2e
 
+      # kind shares the kernel of the runner. Fail here rather than with Pods
+      # that wait for their volume.
+      - name: Load the NFS client
+        run: sudo modprobe nfsv4
+
       - name: Run e2e
         env:
           KIND_CLUSTER_NAME: hakoniwa-e2e
@@ -82,3 +87,5 @@ jobs:
           kubectl logs -n hakoniwa-system deployment/hakoniwa-server --tail=200
           kubectl logs -n hakoniwa-e2e deployment/rustfs --tail=50
           kubectl logs -n hakoniwa-e2e deployment/azurite --tail=50
+          kubectl get pvc,pv -A
+          kubectl logs -n hakoniwa-e2e deployment/nfs-provisioner --tail=50

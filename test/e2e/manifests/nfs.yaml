@@ -1,0 +1,168 @@
+# ReadWriteMany volumes for a kind cluster, whose own provisioner only has
+# ReadWriteOnce. NFS-Ganesha serves NFS from user space, so the node needs the NFS
+# client only: the kind image has its tools, the kernel of the host the modules
+# (nfs, nfsv4). run.sh applies this for shared_volume only.
+#
+# After https://github.com/kubernetes-sigs/nfs-ganesha-server-and-external-provisioner/tree/master/deploy/kubernetes
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nfs-provisioner
+  namespace: hakoniwa-e2e
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: hakoniwa-e2e-nfs-provisioner
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "update"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: hakoniwa-e2e-nfs-provisioner
+subjects:
+  - kind: ServiceAccount
+    name: nfs-provisioner
+    namespace: hakoniwa-e2e
+roleRef:
+  kind: ClusterRole
+  name: hakoniwa-e2e-nfs-provisioner
+  apiGroup: rbac.authorization.k8s.io
+---
+# It looks up the address of its Service, and may use Endpoints or a Lease as a lock.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nfs-provisioner
+  namespace: hakoniwa-e2e
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["endpoints"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nfs-provisioner
+  namespace: hakoniwa-e2e
+subjects:
+  - kind: ServiceAccount
+    name: nfs-provisioner
+    namespace: hakoniwa-e2e
+roleRef:
+  kind: Role
+  name: nfs-provisioner
+  apiGroup: rbac.authorization.k8s.io
+---
+# The provisioner refuses to work if any of these ports is missing, although NFS
+# 4.1 only needs the first.
+apiVersion: v1
+kind: Service
+metadata:
+  name: nfs-provisioner
+  namespace: hakoniwa-e2e
+spec:
+  selector:
+    app.kubernetes.io/name: nfs-provisioner
+  ports:
+    - { name: nfs, port: 2049 }
+    - { name: nfs-udp, port: 2049, protocol: UDP }
+    - { name: nlockmgr, port: 32803 }
+    - { name: nlockmgr-udp, port: 32803, protocol: UDP }
+    - { name: mountd, port: 20048 }
+    - { name: mountd-udp, port: 20048, protocol: UDP }
+    - { name: rquotad, port: 875 }
+    - { name: rquotad-udp, port: 875, protocol: UDP }
+    - { name: rpcbind, port: 111 }
+    - { name: rpcbind-udp, port: 111, protocol: UDP }
+    - { name: statd, port: 662 }
+    - { name: statd-udp, port: 662, protocol: UDP }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nfs-provisioner
+  namespace: hakoniwa-e2e
+spec:
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nfs-provisioner
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nfs-provisioner
+    spec:
+      serviceAccountName: nfs-provisioner
+      enableServiceLinks: false
+      containers:
+        - name: nfs-provisioner
+          image: registry.k8s.io/sig-storage/nfs-provisioner:v4.0.8@sha256:c825f3d5e28bde099bd7a3daace28772d412c9157ad47fa752a9ad0baafc118d
+          # Without clients from before a restart there is nothing to wait for.
+          args: ["-provisioner=hakoniwa.io/e2e-nfs", "-grace-period=0"]
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: SERVICE_NAME
+              value: nfs-provisioner
+          securityContext:
+            capabilities:
+              add: ["DAC_READ_SEARCH", "SYS_RESOURCE"]
+          ports:
+            - { name: nfs, containerPort: 2049 }
+            - { name: nfs-udp, containerPort: 2049, protocol: UDP }
+            - { name: nlockmgr, containerPort: 32803 }
+            - { name: nlockmgr-udp, containerPort: 32803, protocol: UDP }
+            - { name: mountd, containerPort: 20048 }
+            - { name: mountd-udp, containerPort: 20048, protocol: UDP }
+            - { name: rquotad, containerPort: 875 }
+            - { name: rquotad-udp, containerPort: 875, protocol: UDP }
+            - { name: rpcbind, containerPort: 111 }
+            - { name: rpcbind-udp, containerPort: 111, protocol: UDP }
+            - { name: statd, containerPort: 662 }
+            - { name: statd-udp, containerPort: 662, protocol: UDP }
+          readinessProbe:
+            tcpSocket:
+              port: 2049
+            periodSeconds: 2
+          volumeMounts:
+            - name: export
+              mountPath: /export
+      volumes:
+        # Not the root filesystem of the container: NFS-Ganesha cannot export an
+        # overlayfs.
+        - name: export
+          emptyDir: {}
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: hakoniwa-e2e-nfs
+provisioner: hakoniwa.io/e2e-nfs
+mountOptions:
+  - vers=4.1
