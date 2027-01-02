@@ -55,17 +55,14 @@ func ExtractLayers(ctx context.Context, layers []io.Reader, dir string, opts Opt
 	if err != nil {
 		return nil, err
 	}
-	for rel, e := range found.entries {
-		layer, ok := x.created[rel]
-		if !ok {
-			return nil, fmt.Errorf("archive: %s was created while extracting", rel)
-		}
-		e.layer = layer
+	index, err := x.index(found)
+	if err != nil {
+		return nil, err
 	}
 	if err := found.settle(ctx); err != nil {
 		return nil, err
 	}
-	return &Index{entries: found.entries, layers: x.layers}, nil
+	return index, nil
 }
 
 func extract(ctx context.Context, layers []io.Reader, dir string, opts Options) (*extractor, error) {
@@ -82,15 +79,7 @@ func extract(ctx context.Context, layers []io.Reader, dir string, opts Options) 
 	}
 	defer func() { _ = root.Close() }()
 
-	x := &extractor{
-		root:    root,
-		opts:    opts,
-		left:    opts.MaxBytes,
-		created: map[string]int{},
-		isDir:   map[string]bool{},
-		deleted: map[string]struct{}{},
-		layers:  make([]layerInfo, len(layers)),
-	}
+	x := newExtractor(root, opts, len(layers))
 	// From the newest on, so that every path is created only once, in its final
 	// state, and nothing is overwritten or deleted.
 	for number, r := range slices.Backward(layers) {
@@ -99,6 +88,19 @@ func extract(ctx context.Context, layers []io.Reader, dir string, opts Options) 
 		}
 	}
 	return x, x.applyDirModes()
+}
+
+func newExtractor(root *os.Root, opts Options, layers int) *extractor {
+	return &extractor{
+		root:    root,
+		opts:    opts,
+		left:    opts.MaxBytes,
+		created: map[string]int{},
+		isDir:   map[string]bool{},
+		deleted: map[string]struct{}{},
+		oldest:  map[string]int{},
+		layers:  make([]layerInfo, layers),
+	}
 }
 
 type extractor struct {
@@ -113,7 +115,32 @@ type extractor struct {
 	dirs    []createdDir // in creation order
 	// deleted are the paths that newer layers hide in the current one.
 	deleted map[string]struct{}
-	layers  []layerInfo
+	// oldest is the oldest layer so far with each path that newer layers have or
+	// delete too.
+	oldest map[string]int
+	layers []layerInfo
+}
+
+// index describes what was extracted, as found on disk.
+func (x *extractor) index(found *tree) (*Index, error) {
+	for rel, e := range found.entries {
+		layer, ok := x.created[rel]
+		if !ok {
+			return nil, fmt.Errorf("archive: %s was created while extracting", rel)
+		}
+		e.layer, e.oldest = layer, layer
+		if oldest, ok := x.oldest[rel]; ok {
+			e.oldest = oldest
+		}
+	}
+	for _, layer := range x.layers {
+		for rel := range layer.deleted {
+			if oldest, ok := x.oldest[rel]; ok {
+				layer.deleted[rel] = oldest
+			}
+		}
+	}
+	return &Index{entries: found.entries, layers: x.layers}, nil
 }
 
 type createdDir struct {
@@ -134,16 +161,20 @@ type layerExtractor struct {
 	writers writers
 }
 
-func (x *extractor) extractLayer(ctx context.Context, r io.Reader, number int) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	l := layerExtractor{
+func (x *extractor) newLayer(number int) *layerExtractor {
+	return &layerExtractor{
 		extractor: x,
 		number:    number,
 		visible:   map[string]bool{".": true},
 		files:     map[string]struct{}{},
-		writers:   writers{slots: make(chan struct{}, maxWriters), cancel: cancel},
 	}
+}
+
+func (x *extractor) extractLayer(ctx context.Context, r io.Reader, number int) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	l := x.newLayer(number)
+	l.writers = writers{slots: make(chan struct{}, maxWriters), cancel: cancel}
 	err := l.read(ctx, r)
 	// A failed writer is also why reading was canceled.
 	if failure := l.writers.wait(); failure != nil {
@@ -158,10 +189,15 @@ func (x *extractor) extractLayer(ctx context.Context, r io.Reader, number int) e
 			return createError(header.Name, err)
 		}
 	}
-	for _, rel := range x.layers[number].deleted {
-		x.deleted[rel] = struct{}{}
-	}
+	l.hideDeleted()
 	return nil
+}
+
+// hideDeleted is for after the layer, as its list only concerns older ones.
+func (l *layerExtractor) hideDeleted() {
+	for rel := range l.layers[l.number].deleted {
+		l.deleted[rel] = struct{}{}
+	}
 }
 
 func (l *layerExtractor) read(ctx context.Context, r io.Reader) error {
@@ -231,40 +267,25 @@ func (l *layerExtractor) readDeleted(ctx context.Context, header *tar.Header) er
 	if !ok {
 		return invalid("not a list of paths")
 	}
-	deleted := strings.Split(list, "\x00")
-	for _, rel := range deleted {
+	deleted := map[string]int{}
+	for rel := range strings.SplitSeq(list, "\x00") {
 		if _, ok := entryPath(l.opts.Root, l.opts.Root+"/"+rel); !ok {
 			return invalid(fmt.Sprintf("%q is not a clean path", rel))
 		}
+		deleted[rel] = l.number // index knows better if an older layer has it
 	}
 	l.layers[l.number].deleted = deleted
 	return nil
 }
 
 func (l *layerExtractor) extract(ctx context.Context, header *tar.Header) error {
-	// Before any limit, so that an invalid archive is reported as such.
-	rel, visible, err := l.validate(header)
-	if err != nil {
+	rel, create, err := l.admit(header)
+	if err != nil || !create {
 		return err
 	}
-	l.layers[l.number].cost += entryCost + header.Size
-	if header.Typeflag == tar.TypeDir {
-		l.visible[rel] = visible
-	}
-	if !visible {
-		return nil
-	}
-	if _, ok := l.created[rel]; ok {
-		return nil // a directory that a newer layer has too
-	}
-	if count := int64(len(l.created)) + 1; count > l.opts.MaxFiles {
-		return &LimitError{Kind: LimitFiles, Limit: l.opts.MaxFiles, Actual: count, Entry: header.Name}
-	}
-	l.created[rel] = l.number
 	mode := fs.FileMode(header.Mode & 0o777) //nolint:gosec // masked to nine bits
 	switch header.Typeflag {
 	case tar.TypeDir:
-		l.isDir[rel] = true
 		// Writable for now; applyDirModes sets the real mode at the end.
 		if err := l.root.Mkdir(rel, 0o700); err != nil {
 			return createError(header.Name, err)
@@ -277,9 +298,40 @@ func (l *layerExtractor) extract(ctx context.Context, header *tar.Header) error 
 		l.links = append(l.links, header)
 		return nil
 	default: // validate leaves only regular files
-		l.files[rel] = struct{}{}
 		return l.extractFile(ctx, rel, mode, header)
 	}
+}
+
+// admit decides whether to create an entry, and takes note of it. It does not touch
+// the file system.
+func (l *layerExtractor) admit(header *tar.Header) (rel string, create bool, err error) {
+	// Before any limit, so that an invalid archive is reported as such.
+	rel, visible, err := l.validate(header)
+	if err != nil {
+		return "", false, err
+	}
+	l.layers[l.number].cost += entryCost + header.Size
+	if header.Typeflag == tar.TypeDir {
+		l.visible[rel] = visible
+	}
+	_, created := l.created[rel]
+	if _, deleted := l.deleted[rel]; created || deleted {
+		l.oldest[rel] = l.number
+	}
+	if !visible || created { // a directory can be visible and in a newer layer too
+		return rel, false, nil
+	}
+	if count := int64(len(l.created)) + 1; count > l.opts.MaxFiles {
+		return "", false, &LimitError{Kind: LimitFiles, Limit: l.opts.MaxFiles, Actual: count, Entry: header.Name}
+	}
+	l.created[rel] = l.number
+	switch header.Typeflag {
+	case tar.TypeDir:
+		l.isDir[rel] = true
+	case tar.TypeReg:
+		l.files[rel] = struct{}{}
+	}
+	return rel, true, nil
 }
 
 // validate checks the structure of an entry. It returns its path relative to the

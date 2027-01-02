@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"path"
 	"path/filepath"
 	"slices"
@@ -24,8 +25,9 @@ type Index struct {
 // layerInfo describes a layer as it was written.
 type layerInfo struct {
 	cost int64
-	// deleted are paths hidden in all layers below, with everything in them.
-	deleted []string
+	// deleted are paths hidden in all layers below, with everything in them, and
+	// the oldest layer that has each.
+	deleted map[string]int
 }
 
 type entry struct {
@@ -34,6 +36,9 @@ type entry struct {
 	// It is another one if this entry is a hard link.
 	first string
 	layer int
+	// oldest is the oldest layer with anything at this path that no layer deletes.
+	// Deleting the path concerns only the layers from there on.
+	oldest int
 }
 
 // signature is how the file system describes an entry. The change time cannot be
@@ -115,13 +120,39 @@ type tree struct {
 	scanned time.Time
 }
 
+func newTree() *tree {
+	return &tree{entries: map[string]*entry{}, links: map[inode][]string{}}
+}
+
+// add returns nil if entries of that kind are not archived.
+func (t *tree) add(rel string, s signature) *entry {
+	e := &entry{signature: s}
+	switch s.kind() {
+	case unix.S_IFDIR:
+	case unix.S_IFLNK:
+		t.files++
+	case unix.S_IFREG:
+		t.files++
+		e.first = rel
+		if s.hasLink() {
+			t.links[s.inode] = append(t.links[s.inode], rel)
+			e.first = t.links[s.inode][0]
+		}
+	default:
+		return nil
+	}
+	t.entries[rel] = e
+	t.order = append(t.order, rel)
+	return e
+}
+
 // scan describes what an archive of dir would have. It enforces the limits as
 // far as possible without creating one.
 func scan(ctx context.Context, dir string, opts Options) (*tree, error) {
 	if err := finishWriteback(dir); err != nil {
 		return nil, err
 	}
-	t := &tree{entries: map[string]*entry{}, links: map[inode][]string{}}
+	t := newTree()
 	var content int64
 	// WalkDir visits each directory in lexical order, parents first, and does
 	// not follow symlinks.
@@ -149,23 +180,10 @@ func scan(ctx context.Context, dir string, opts Options) (*tree, error) {
 		if err != nil {
 			return err
 		}
-		e := &entry{signature: s}
-		switch s.kind() {
-		case unix.S_IFDIR:
-		case unix.S_IFLNK:
-			t.files++
-		case unix.S_IFREG:
-			t.files++
-			e.first = rel
-			if s.hasLink() {
-				t.links[s.inode] = append(t.links[s.inode], rel)
-				e.first = t.links[s.inode][0]
-			}
-		default:
+		e := t.add(rel, s)
+		if e == nil {
 			return nil
 		}
-		t.entries[rel] = e
-		t.order = append(t.order, rel)
 		limit := func(kind LimitKind, limit, actual int64) error {
 			return &LimitError{Kind: kind, Limit: limit, Actual: actual, Entry: opts.Root + "/" + rel}
 		}
@@ -203,13 +221,17 @@ func (t *tree) settle(ctx context.Context) error {
 const pending = -1
 
 // compare assigns the entries that are as in base to their layers, and the others
-// to pending. It returns the paths that are gone, without what was in them.
-func (t *tree) compare(base *Index) (changed bool, deleted []string) {
+// to pending. It returns the paths that are gone, without what was in them, and the
+// oldest layer that has each.
+func (t *tree) compare(base *Index) (changed bool, deleted map[string]int) {
 	for _, rel := range t.order {
 		e := t.entries[rel]
-		e.layer = pending
-		if old, ok := base.entries[rel]; ok && e.same(old.signature) {
-			e.layer, e.first = old.layer, old.first
+		e.layer, e.oldest = pending, len(base.layers)
+		if old, ok := base.entries[rel]; ok {
+			e.oldest = old.oldest
+			if e.same(old.signature) {
+				e.layer, e.first = old.layer, old.first
+			}
 		}
 	}
 	// A hard link needs the entry with the content in its own layer. So all names
@@ -232,6 +254,7 @@ func (t *tree) compare(base *Index) (changed bool, deleted []string) {
 	for _, e := range t.entries {
 		changed = changed || e.layer == pending
 	}
+	deleted = map[string]int{}
 	for rel, old := range base.entries {
 		// What replaces a directory does not hide what was in it.
 		if e, ok := t.entries[rel]; ok && (e.isDir() || !old.isDir()) {
@@ -239,7 +262,7 @@ func (t *tree) compare(base *Index) (changed bool, deleted []string) {
 		}
 		parent := path.Dir(rel)
 		if e, ok := t.entries[parent]; parent == "." || ok && e.isDir() {
-			deleted = append(deleted, rel)
+			deleted[rel] = old.oldest
 		}
 	}
 	return changed || len(deleted) > 0, deleted
@@ -269,6 +292,7 @@ func (t *tree) assign(number int) (cost int64) {
 	}
 	for rel, e := range t.entries {
 		if e.layer == number {
+			e.oldest = min(e.oldest, number)
 			cost += e.cost(rel)
 		}
 	}
@@ -310,4 +334,38 @@ func (t *tree) costs(base *Index) (changed int64, live, written []int64) {
 		written = append(written, layer.cost)
 	}
 	return changed, live, written
+}
+
+// plan decides which layers of base to keep and assigns all entries to those or to
+// the new layer on top of them. It returns base itself if nothing changed. Without a
+// base everything is new.
+func (t *tree) plan(base *Index, merge mergePolicy) (keep int, next *Index) {
+	full := base == nil
+	if full {
+		base = &Index{}
+	}
+	changed, deleted := t.compare(base)
+	if !changed && !full {
+		return len(base.layers), base
+	}
+	keep = merge(t.costs(base))
+	for _, layer := range base.layers[keep:] {
+		for rel, oldest := range layer.deleted {
+			if other, ok := deleted[rel]; ok {
+				oldest = min(oldest, other)
+			}
+			deleted[rel] = oldest
+		}
+	}
+	// Otherwise paths that came and went would add up until the next full layer.
+	maps.DeleteFunc(deleted, func(_ string, oldest int) bool { return oldest >= keep })
+	size := 0
+	for rel := range deleted {
+		size += len(rel) + 1
+	}
+	if size > maxDeleted {
+		keep, deleted = 0, nil // there is nothing below to delete from
+	}
+	info := layerInfo{cost: t.assign(keep), deleted: deleted}
+	return keep, &Index{entries: t.entries, layers: append(slices.Clone(base.layers[:keep]), info)}
 }

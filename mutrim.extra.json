@@ -35,11 +35,39 @@
     "description": "a layer lacks the parent directories of its entries"
   },
   {
-    "file": "archive/create.go",
-    "func": "createLayer",
-    "original": "deleted = append(deleted, layer.deleted...)",
-    "replacement": "_ = layer",
+    "file": "archive/index.go",
+    "func": "(*tree).plan",
+    "original": "base.layers[keep:]",
+    "replacement": "base.layers[:0]",
     "description": "merging layers forgets what they deleted"
+  },
+  {
+    "file": "archive/index.go",
+    "func": "(*tree).plan",
+    "original": "oldest >= keep",
+    "replacement": "false",
+    "description": "deletions of what no older layer has add up"
+  },
+  {
+    "file": "archive/index.go",
+    "func": "(*tree).compare",
+    "original": "e.oldest = old.oldest",
+    "replacement": "",
+    "description": "what was changed and then deleted comes back from an older layer"
+  },
+  {
+    "file": "archive/extract.go",
+    "func": "(*extractor).index",
+    "original": "e.oldest = oldest",
+    "replacement": "_ = oldest",
+    "description": "what is deleted after a restore comes back from an older layer"
+  },
+  {
+    "file": "archive/extract.go",
+    "func": "(*extractor).index",
+    "original": "layer.deleted[rel] = oldest",
+    "replacement": "_ = oldest",
+    "description": "merging layers after a restore forgets what they deleted"
   },
   {
     "file": "archive/create.go",
@@ -152,15 +180,15 @@
     "description": "a layer has a new hard link without the entry it links to"
   },
   {
-    "file": "archive/create.go",
-    "func": "createLayer",
+    "file": "archive/index.go",
+    "func": "(*tree).plan",
     "original": "size > maxDeleted",
     "replacement": "false",
     "description": "a list of deleted paths is written that Extract refuses"
   },
   {
     "file": "archive/extract.go",
-    "func": "(*layerExtractor).extract",
+    "func": "(*layerExtractor).admit",
     "original": "l.layers[l.number].cost += entryCost + header.Size",
     "replacement": "",
     "description": "after a restore, layers are merged by other costs than before"

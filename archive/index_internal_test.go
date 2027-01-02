@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,7 +106,7 @@ func TestTooManyDeletionsGiveFullLayer(t *testing.T) {
 	first := save(nil)
 	for _, test := range []struct{ size, keep int }{{maxDeleted, 1}, {maxDeleted + 1, 0}} {
 		// Two paths, each with a NUL byte after it.
-		deleted := []string{strings.Repeat("a", test.size/2), strings.Repeat("b", test.size-test.size/2-2)}
+		deleted := map[string]int{strings.Repeat("a", test.size/2): 0, strings.Repeat("b", test.size-test.size/2-2): 0}
 		base := &Index{entries: first.Index.entries, layers: []layerInfo{first.Index.layers[0], {deleted: deleted}}}
 		if layer := save(base); layer.Keep != test.keep {
 			t.Errorf("%d bytes: Keep = %d, want %d", test.size, layer.Keep, test.keep)
@@ -113,16 +114,14 @@ func TestTooManyDeletionsGiveFullLayer(t *testing.T) {
 	}
 }
 
-// Merging has to forget no deletion and repeat none.
-func TestDeletedIsSortedAndUnique(t *testing.T) {
-	dir := t.TempDir()
-	base := &Index{entries: map[string]*entry{"b": {}}, layers: []layerInfo{{}, {deleted: []string{"c", "b"}}, {deleted: []string{"a", "b"}}}}
-	layer, err := CreateLayerKeeping(t.Context(), dir, t.TempDir(), base, Options{}, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := layer.Index.layers[1].deleted, []string{"a", "b", "c"}; !slices.Equal(got, want) {
-		t.Errorf("deleted = %q, want %q", got, want)
+// Merging has to forget no deletion, except of what is in none of the layers below.
+func TestMergeDeletions(t *testing.T) {
+	base := &Index{entries: map[string]*entry{"b": {}, "new": {oldest: 2}}, layers: []layerInfo{{}, {deleted: map[string]int{"c": 0, "b": 1}}, {deleted: map[string]int{"a": 0, "b": 1, "d": 1}}}}
+	for keep, want := range []map[string]int{{}, {"a": 0, "b": 0, "c": 0}, {"a": 0, "b": 0, "d": 1}, {"b": 0, "new": 2}} {
+		_, next := newTree().plan(base, func(int64, []int64, []int64) int { return keep })
+		if got := next.layers[keep].deleted; !maps.Equal(got, want) {
+			t.Errorf("keep %d: deleted = %v, want %v", keep, got, want)
+		}
 	}
 }
 

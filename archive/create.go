@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -102,38 +103,16 @@ func createLayer(ctx context.Context, dir, tempDir string, base *Index, opts Opt
 		return nil, nil, err
 	}
 
-	full := base == nil
-	if full {
-		base = &Index{}
+	keep, next := found.plan(base, merge)
+	if next == base {
+		return &Layer{Keep: keep, Index: base}, found, nil
 	}
-	changed, deleted := found.compare(base)
-	if !changed && !full {
-		return &Layer{Keep: len(base.layers), Index: base}, found, nil
-	}
-	keep := merge(found.costs(base))
-	for _, layer := range base.layers[keep:] {
-		deleted = append(deleted, layer.deleted...)
-	}
-	slices.Sort(deleted)
-	deleted = slices.Compact(deleted)
-	size := 0
-	for _, rel := range deleted {
-		size += len(rel) + 1
-	}
-	if size > maxDeleted {
-		keep = 0
-	}
-	if keep == 0 { // there is nothing below to delete from
-		deleted = nil
-	}
-	info := layerInfo{cost: found.assign(keep), deleted: deleted}
-
+	deleted := slices.Sorted(maps.Keys(next.layers[keep].deleted))
 	file, err := found.write(ctx, dir, tempDir, keep, deleted, opts)
 	if err != nil {
 		return nil, nil, err
 	}
-	layers := append(slices.Clone(base.layers[:keep]), info)
-	return &Layer{File: file, Keep: keep, Index: &Index{entries: found.entries, layers: layers}}, found, nil
+	return &Layer{File: file, Keep: keep, Index: next}, found, nil
 }
 
 // write archives the entries of the layer with that number.
