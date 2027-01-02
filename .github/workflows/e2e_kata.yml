@@ -44,11 +44,13 @@ jobs:
         with:
           cluster_name: hakoniwa-e2e
 
-      # Kata asks systemd for cgroups over D-Bus, which nodes of kind lack.
-      - name: Install D-Bus in the node
+      # Kata asks systemd for cgroups over D-Bus, and has the memory of VMs in
+      # /dev/shm to share it with virtiofsd. Nodes of kind lack the one and have
+      # 64 MB of the other.
+      - name: Prepare the node for Kata Containers
         run: |
-          docker exec hakoniwa-e2e-control-plane sh -c \
-            "apt-get update -q && apt-get install -qy --no-install-recommends dbus && systemctl start dbus.socket"
+          docker exec hakoniwa-e2e-control-plane sh -ec \
+            "apt-get update -q; apt-get install -qy --no-install-recommends dbus; systemctl start dbus.socket; mount -o remount,size=12G /dev/shm"
 
       - name: Install Kata Containers
         env:
