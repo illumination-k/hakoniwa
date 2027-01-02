@@ -298,9 +298,12 @@ type generation struct {
 	ParentGen int64                   `json:"parent_gen"`
 	Kind      hakoniwa.GenerationKind `json:"kind"`
 	Label     *string                 `json:"label"`
-	Bytes     int64                   `json:"bytes"`
-	FileCount int64                   `json:"file_count"`
-	CreatedAt time.Time               `json:"created_at"`
+	// Bytes is the size of this generation alone, with all that it shares with
+	// others. The sum over generations is not what is stored, which has shared data
+	// once.
+	Bytes     int64     `json:"bytes"`
+	FileCount int64     `json:"file_count"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 func generations(c *call) (*response, error) {

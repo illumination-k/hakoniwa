@@ -118,6 +118,9 @@ type tree struct {
 // scan describes what an archive of dir would have. It enforces the limits as
 // far as possible without creating one.
 func scan(ctx context.Context, dir string, opts Options) (*tree, error) {
+	if err := finishWriteback(dir); err != nil {
+		return nil, err
+	}
 	t := &tree{entries: map[string]*entry{}, links: map[inode][]string{}}
 	var content int64
 	// WalkDir visits each directory in lexical order, parents first, and does

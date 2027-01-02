@@ -36,7 +36,9 @@ type config struct {
 	InstanceID string `json:"instance_id"`
 
 	// Storage is "s3" or "azureblob". Credentials for S3 come from the usual
-	// AWS variables or the workload identity.
+	// AWS variables or the workload identity. Azure does not verify the SHA-256 of
+	// uploads, only their size is checked. Wrong content is noticed by a restore,
+	// and by then later generations may share it.
 	Storage           string `json:"storage"`
 	S3Bucket          string `json:"s3_bucket"`
 	S3Region          string `json:"s3_region"`
@@ -68,6 +70,7 @@ type config struct {
 
 	ActiveDeadlineSeconds int64 `json:"active_deadline_seconds"`
 
+	// MaxGenerationBytes must be at least three times MaxWorkspaceBytes.
 	MaxWorkspaceBytes        int64 `json:"max_workspace_bytes"`
 	MaxWorkspaceFiles        int64 `json:"max_workspace_files"`
 	MaxGenerations           int   `json:"max_generations"`
@@ -146,6 +149,10 @@ func (c *config) validate() error {
 	}
 	if c.Storage != "s3" && c.Storage != "azureblob" {
 		errs = append(errs, fmt.Errorf("storage %q is neither s3 nor azureblob", c.Storage))
+	}
+	// Either may be the default.
+	if limits := c.limits().WithDefaults(); limits.GenerationBytes/3 < limits.WorkspaceBytes {
+		errs = append(errs, fmt.Errorf("max_generation_bytes %d is less than three times max_workspace_bytes %d", limits.GenerationBytes, limits.WorkspaceBytes))
 	}
 	return errors.Join(errs...)
 }

@@ -496,9 +496,43 @@ func TestEvictionCountsSharedLayersOnce(t *testing.T) {
 			t.Errorf("generation %d: evicted %v, want none", gen, got)
 		}
 	}
-	if got := change(6); !slices.Equal(got, []int64{1, 2}) {
-		t.Errorf("evicted %v, want 1, which frees nothing, and 2", got)
+	if got := change(6); !slices.Equal(got, []int64{2}) {
+		t.Errorf("evicted %v, want 2, as 1 would free nothing", got)
 	}
+	// Once 2 to 6 are gone, 1 is the only one with the large layer.
+	e.run(large + "rm file")
+	if got := e.checkpoint(7).Evicted; !slices.Equal(got, []int64{3, 4, 5, 6, 1}) {
+		t.Errorf("evicted %v, want 3 to 6 and then 1", got)
+	}
+}
+
+// Otherwise the head alone would exceed the limit, and all others go in vain.
+func TestGenerationThatExceedsLimitIsRefused(t *testing.T) {
+	t.Parallel()
+	e := newLimitedEnv(t, hakoniwa.Limits{GenerationBytes: 3_450_000})
+	e.create()
+	save := func(script string) (*hakoniwa.CheckpointResult, error) {
+		t.Helper()
+		e.run(script)
+		return e.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{Label: "keep"})
+	}
+	_, err := save(large)
+	must(t, err)
+	_, err = save("head -c 100000 /dev/urandom > file")
+	must(t, err)
+	before := e.chunks()
+	// The new layer would fit, but not together with the one below.
+	_, err = save("head -c 600000 /dev/urandom > file")
+	wantErr(t, err, hakoniwa.ErrQuotaExceeded)
+	e.wantGens(2, 1)
+	if n := e.chunks(); n != before {
+		t.Errorf("%d chunks, want still %d", n, before)
+	}
+	for gen := int64(3); gen <= 8; gen++ {
+		e.run("head -c 100000 /dev/urandom > file")
+		e.checkpoint(gen)
+	}
+	e.wantGens(8, 7, 6, 2, 1)
 }
 
 func TestEviction(t *testing.T) {
@@ -613,16 +647,76 @@ func TestCorruptGeneration(t *testing.T) {
 	if len(chunks) < 2 {
 		t.Fatalf("there are %d chunks, too few for this test", len(chunks))
 	}
-	last := chunks[len(chunks)-1]
-	key := hakoniwa.SessionPrefix(ns, id) + last.Path
-	must(t, errors.Join(
-		e.store.Delete(t.Context(), key),
-		e.store.Create(t.Context(), key, make([]byte, last.Bytes)),
-	))
+	e.damage(chunks[len(chunks)-1])
 	_, err := e.Restore(t.Context(), ns, id, hakoniwa.RestoreRequest{Gen: 1})
 	wantErr(t, err, hakoniwa.ErrGenerationCorrupt)
 	e.wantOutput("cat file", "one\n")
 	e.wantSandboxes(1)
+}
+
+// damage replaces a chunk by something else of the same size.
+func (e *env) damage(chunk hakoniwa.Chunk) {
+	e.t.Helper()
+	key := hakoniwa.SessionPrefix(ns, id) + chunk.Path
+	must(e.t, errors.Join(
+		e.store.Delete(e.t.Context(), key),
+		e.store.Create(e.t.Context(), key, make([]byte, chunk.Bytes)),
+	))
+}
+
+// The workspace is still there when a generation turns out to be corrupt. The next
+// checkpoint must save it without what may be damaged.
+func TestCheckpointAfterCorruptGenerationIsFull(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]string{"unchanged": "", "changed": "echo three > file", "emptied": "rm *"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.store.AcceptAnyUpload = true // like Azure
+			restore := func(gen int64) error {
+				_, err := e.Restore(t.Context(), ns, id, hakoniwa.RestoreRequest{Gen: gen})
+				return err
+			}
+			e.create()
+			e.run(large + "echo one > file")
+			e.checkpoint(1)
+			e.run("echo two > file")
+			e.checkpoint(2)
+			gens := e.wantGens(2, 1)
+			wantLayers(t, gens[0], gens[1], 2, 1)
+			e.damage(gens[1].Layers[0].Chunks[0])
+			wantErr(t, restore(1), hakoniwa.ErrGenerationCorrupt)
+
+			if change != "" {
+				e.run(change)
+			}
+			want := e.run("cksum * 2> /dev/null || true")
+			// It stays that way until a checkpoint succeeds.
+			e.faults.fail(callHead, false)
+			_, err := e.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{})
+			wantErr(t, err, errInjected)
+			if r := e.checkpoint(3); r.Unchanged {
+				t.Errorf("checkpoint = %+v, want a new generation", r)
+			}
+			gens = e.wantGens(3, 2, 1)
+			wantLayers(t, gens[0], gens[1], 1, 0)
+
+			// The head has nothing of generation 1 any more, so this is no reason to
+			// save it again.
+			wantErr(t, restore(1), hakoniwa.ErrGenerationCorrupt)
+			if r := e.checkpoint(3); !r.Unchanged {
+				t.Errorf("checkpoint = %+v, want none", r)
+			}
+			must(t, restore(3))
+			e.wantOutput("cksum * 2> /dev/null || true", want)
+			if name != "emptied" {
+				e.run("echo four > file")
+				e.checkpoint(4)
+				gens = e.wantGens(4, 3, 2, 1)
+				wantLayers(t, gens[0], gens[1], 2, 1)
+			}
+		})
+	}
 }
 
 func TestList(t *testing.T) {

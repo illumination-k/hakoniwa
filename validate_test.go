@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/illumination-k/hakoniwa/internal/agentapi"
 )
 
 func TestNewIDs(t *testing.T) {
@@ -132,8 +134,18 @@ func TestSessionRecordValidate(t *testing.T) {
 // of them still refers to.
 func TestDefaultLimitsFitTogether(t *testing.T) {
 	t.Parallel()
-	limits := Limits{}.withDefaults()
+	limits := Limits{}.WithDefaults()
 	if limits.GenerationBytes < 3*limits.WorkspaceBytes {
 		t.Errorf("generations may have %d bytes, too few for workspaces of %d", limits.GenerationBytes, limits.WorkspaceBytes)
+	}
+}
+
+func TestStackLimitsChunks(t *testing.T) {
+	t.Parallel()
+	for count, ok := range map[int]bool{1: true, maxChunks: true, maxChunks + 1: false} {
+		_, err := new(Manifest).stack(nil, &agentapi.PrepareResponse{Chunks: make([]agentapi.Chunk, count)})
+		if (err == nil) != ok {
+			t.Errorf("%d chunks: %v", count, err)
+		}
 	}
 }

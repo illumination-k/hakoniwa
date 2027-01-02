@@ -81,8 +81,10 @@ func ManifestPath(gen int64) string {
 	return fmt.Sprintf("gens/%010d.json", gen)
 }
 
-// maxChunks is how many chunks of a layer fit the four-digit paths.
-const maxChunks = 10_000
+// maxChunks bounds the chunks of a layer, as each costs several requests to the
+// storage. At the 512 MiB that agents use, it is enough for 128 GiB. It must not
+// exceed what fits the four-digit paths.
+const maxChunks = 256
 
 // chunkPattern is for path.Match and matches every ChunkPath.
 const chunkPattern = "gens/*.[0-9][0-9][0-9][0-9]"

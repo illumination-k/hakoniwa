@@ -75,7 +75,7 @@ func New(config Config) (*Manager, error) {
 	case config.Writer == "":
 		return nil, fmt.Errorf("%w: Writer is required", ErrInvalidArgument)
 	}
-	config.Limits = config.Limits.withDefaults()
+	config.Limits = config.Limits.WithDefaults()
 	config.SweepInterval = cmp.Or(config.SweepInterval, time.Minute)
 	config.CollectInterval = cmp.Or(config.CollectInterval, time.Hour)
 	if config.Now == nil {

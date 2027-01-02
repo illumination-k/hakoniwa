@@ -1,6 +1,7 @@
 package hakoniwa_test
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -39,10 +40,13 @@ func (f files) texts() map[string]string {
 
 // generation is what the model knows about a generation.
 type generation struct {
-	kind    hakoniwa.GenerationKind
-	label   string
-	parent  int64
-	files   files
+	kind   hakoniwa.GenerationKind
+	label  string
+	parent int64
+	files  files
+	// chunks has the size of each by path. How a workspace is divided into them is
+	// not predicted, only what follows from it.
+	chunks  map[string]int64
 	evicted bool
 }
 
@@ -55,6 +59,8 @@ const idleTimeout = 30 * time.Minute
 // model predicts one session.
 type model struct {
 	limits hakoniwa.Limits
+	// chunks looks up those of a generation that was just saved.
+	chunks func(gen int64) map[string]int64
 	// now is how far the clock was advanced. Other times are on the same scale.
 	now time.Duration
 
@@ -82,7 +88,7 @@ type model struct {
 
 // reset makes the session one that never existed.
 func (m *model) reset() {
-	*m = model{limits: m.limits, now: m.now, gens: []generation{{}}}
+	*m = model{limits: m.limits, chunks: m.chunks, now: m.now, gens: []generation{{}}}
 }
 
 // start is a new sandbox with the contents of a generation.
@@ -103,6 +109,7 @@ func (m *model) save(kind hakoniwa.GenerationKind, label string, keep int64) hak
 	}
 	m.gens = append(m.gens, generation{kind: kind, label: label, parent: m.head, files: maps.Clone(m.files)})
 	m.head = int64(len(m.gens) - 1)
+	m.gens[m.head].chunks = m.chunks(m.head)
 	return hakoniwa.CheckpointResult{Gen: m.head, Evicted: m.evict(keep)}
 }
 
@@ -117,17 +124,49 @@ func (m *model) kept() []int64 {
 	return gens
 }
 
+// stored returns the size of all chunks of the generations that exist, other than
+// without.
+func (m *model) stored(without int64) int64 {
+	all := map[string]int64{}
+	for _, gen := range m.kept() {
+		if gen != without {
+			maps.Copy(all, m.gens[gen].chunks)
+		}
+	}
+	var size int64
+	for _, bytes := range all {
+		size += bytes
+	}
+	return size
+}
+
 func (m *model) evict(keep int64) []int64 {
 	var evicted []int64
+	for {
+		gen := m.victim(keep)
+		if gen == 0 {
+			return evicted
+		}
+		m.gens[gen].evicted = true
+		evicted = append(evicted, gen)
+	}
+}
+
+// victim returns the next generation to evict, or 0.
+func (m *model) victim(keep int64) int64 {
+	limits, size := m.limits.WithDefaults(), m.stored(0)
+	tooMany := len(m.kept()) > limits.Generations
+	if !tooMany && size <= limits.GenerationBytes {
+		return 0
+	}
 	for _, kind := range evictionOrder {
 		for _, gen := range m.kept() {
-			if len(m.kept()) > m.limits.Generations && m.gens[gen].kind == kind && gen != m.head && gen != keep {
-				m.gens[gen].evicted = true
-				evicted = append(evicted, gen)
+			if m.gens[gen].kind == kind && gen != m.head && gen != keep && (tooMany || m.stored(gen) < size) {
+				return gen
 			}
 		}
 	}
-	return evicted
+	return 0
 }
 
 // sweep predicts what a sweep does to a sandbox that is there.
@@ -271,6 +310,16 @@ const touch = ` && touch -t 200001010000 "$1"`
 // zeros is large enough for a layer that later ones are put on top of.
 var zeros = strings.Repeat("\x00", 3<<20)
 
+// noise does not compress, so generations with it differ in size.
+var noise = func() (texts [2]string) {
+	for i := range texts {
+		for j := range 10 {
+			texts[i] += fmt.Sprintf("%x", sha256.Sum256([]byte{byte(i), byte(j)}))
+		}
+	}
+	return texts
+}()
+
 // commands are what an exec does to the file $1, given $2, and to the model.
 var commands = map[string]struct {
 	script string
@@ -286,7 +335,11 @@ var commands = map[string]struct {
 func (m *machine) exec(t *rapid.T) {
 	command := rapid.SampledFrom([]string{"write", "write", "append", "extend", "remove", "read"}).Draw(t, "command")
 	name := rapid.SampledFrom([]string{"a", "b", "c d"}).Draw(t, "name")
-	text := rapid.SampledFrom([]string{"", "x", "y\n"}).Draw(t, "text")
+	text := rapid.SampledFrom([]string{"", "x", "y\n", noise[0], noise[1]}).Draw(t, "text")
+	m.run(t, command, name, text)
+}
+
+func (m *machine) run(t *rapid.T, command, name, text string) {
 	r, err := m.Exec(t.Context(), ns, id, hakoniwa.ExecRequest{
 		// The environment comes from the session, whatever happened to it since.
 		Command: []string{"sh", "-c", `echo "$SPEC"; ` + commands[command].script, "sh", name, text},
@@ -488,6 +541,25 @@ func (m *machine) check(t *rapid.T) {
 	}
 }
 
+// chunksOf returns the size of the chunks of a generation by path.
+func (m *machine) chunksOf(gen int64) map[string]int64 {
+	m.t.Helper()
+	manifests, err := m.ListGenerations(m.t.Context(), ns, id)
+	must(m.t, err)
+	chunks := map[string]int64{}
+	for _, g := range manifests {
+		if g.Gen != gen {
+			continue
+		}
+		for _, layer := range g.Layers {
+			for _, chunk := range layer.Chunks {
+				chunks[chunk.Path] = chunk.Bytes
+			}
+		}
+	}
+	return chunks
+}
+
 func (m *machine) checkGenerations(t *rapid.T) {
 	manifests, err := m.ListGenerations(t.Context(), ns, id)
 	must(m.t, err)
@@ -545,13 +617,22 @@ func readFiles(t proptest.TB, dir string) map[string]string {
 // checkSession runs random operations on one session and compares the Manager
 // with the model after each of them. The weights say how often to do what.
 func checkSession(t *rapid.T, limits hakoniwa.Limits, weights map[string]int) {
+	newMachine(t, limits).repeat(t, weights)
+}
+
+func newMachine(t *rapid.T, limits hakoniwa.Limits) *machine {
 	m := &machine{
 		env:          newLimitedEnv(proptest.Wrap(t), limits),
 		model:        model{limits: limits},
 		incarnations: map[string]bool{},
 	}
 	m.runtime.ChunkBytes = 200
+	m.model.chunks = m.chunksOf
 	m.model.reset()
+	return m
+}
+
+func (m *machine) repeat(t *rapid.T, weights map[string]int) {
 	do := map[string]func(*rapid.T){
 		"ensure":     m.ensure,
 		"exec":       m.exec,
@@ -597,6 +678,26 @@ func TestPropertyEviction(t *testing.T) {
 		checkSession(t, limits, map[string]int{
 			"ensure": 3, "exec": 8, "checkpoint": 6, "restore": 4, "pass": 1, "sweep": 1, "replace": 1,
 		})
+	})
+}
+
+// TestPropertyEvictionByBytes has room for any generation, but not for many that
+// share little. They start out with a layer to share. Going back to older ones
+// makes the history branch.
+func TestPropertyEvictionByBytes(t *testing.T) {
+	t.Parallel()
+	rapid.Check(t, func(t *rapid.T) {
+		limits := hakoniwa.Limits{
+			Generations:     rapid.SampledFrom([]int{4, 10_000}).Draw(t, "generations"),
+			GenerationBytes: rapid.Int64Range(3_000, 4_500).Draw(t, "bytes"),
+			SandboxLifetime: 10_000 * time.Hour,
+		}
+		m := newMachine(t, limits)
+		m.ensure(t)
+		m.run(t, "write", "a", noise[0])
+		m.run(t, "extend", "a", "")
+		m.checkpoint(t)
+		m.repeat(t, map[string]int{"exec": 8, "checkpoint": 8, "restore": 4, "sweep": 1, "replace": 1, "ensure": 1})
 	})
 }
 
