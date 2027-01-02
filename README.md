@@ -318,6 +318,12 @@ go run ./cmd/hakoniwa version
 mise run verify:mutrim
 ```
 
+- **Known bugs stay caught**: [mutrim.extra.json](mutrim.extra.json) lists ways to
+  break the code that a test must notice. `mise run verify:mutants` tries each of them
+  in well under a minute, and CI does so for pull requests. It fails if no test notices
+  one, or if an entry no longer applies because its code changed: then adapt the entry.
+  Add one for every bug worth a regression test.
+
 ### Storage conformance tests
 
 `go test ./...` runs the conformance suite (`internal/storetest`) against an

@@ -107,19 +107,37 @@ run = [
 [tasks."ci:golang"]
 description = "Run Go lint and test tasks"
 depends = ["lint:golang", "test:golang"]
+run = "mise run verify:mutants" # alone, as mutrim limits the time of tests
 
 [tasks.e2e]
 description = "Run the Kubernetes e2e tests (needs Docker, kubectl, openssl and a kind cluster)"
 run = "test/e2e/run.sh"
 
 # mutrim is pre-alpha and its last release, v0.1.0, has no `mutrim test` yet, so this
-# pins a commit. One mutant per line (-per-line) is enough for a trend, as all of them
-# take hours. One test process at a time (-p, -jobs): the suites use all cores by
-# themselves, and when several compete they run into the 10 s limit of mutrim, which
-# counts as a kill and which `mutrim test`, unlike `mutrim run`, cannot raise. Rapid gets a fixed seed to make runs comparable, and neither
-# minimizes failures nor writes them to testdata/, as every killed mutant is one.
-# archive/ is another module, so it is named by its import path.
+# pins a commit. archive/ is another module, so it is named by its import path.
+[vars]
+mutrim = "go run github.com/illumination-k/mutrim/cmd/mutrim@v0.1.1-0.20261228030739-d0b92702947f"
+mutrim_packages = ". ./statestore/objstate github.com/illumination-k/hakoniwa/archive"
+
+# Breaks the code in the ways listed in mutrim.extra.json, each of which a test must
+# notice. The first command fails if an entry no longer applies, as its code changed;
+# the second would skip it. -critical makes every survivor a failure. Nothing is taken
+# from earlier runs. Direct tests should notice, so rapid needs few checks.
+[tasks."verify:mutants"]
+description = "Check that the tests still notice known bugs (mutrim.extra.json)"
+env = { RAPID_SEED = "1", RAPID_SHRINKTIME = "0s", RAPID_NOFAILFILE = "true", RAPID_CHECKS = "10" }
+run = [
+  "{{vars.mutrim}} gen -extra mutrim.extra.json -extra-strict -operators extra {{vars.mutrim_packages}} > /dev/null",
+  "{{vars.mutrim}} test -p 1 -matrix first -extra mutrim.extra.json -operators extra -critical '*.go' -previous '' -out .mutrim/extra {{vars.mutrim_packages}}",
+]
+
+# One mutant per line (-per-line) is enough for a trend, as all of them take hours.
+# One test process at a time (-p, -jobs): the suites use all cores by themselves, and
+# when several compete they run into the 10 s limit of mutrim, which counts as a kill
+# and which `mutrim test`, unlike `mutrim run`, cannot raise. Rapid gets a fixed seed to
+# make runs comparable, and neither minimizes failures nor writes them to testdata/, as
+# every killed mutant is one.
 [tasks."verify:mutrim"]
 description = "Mutation-test the core packages with mutrim (slow, informational)"
 env = { RAPID_SEED = "1", RAPID_SHRINKTIME = "0s", RAPID_NOFAILFILE = "true" }
-run = "go run github.com/illumination-k/mutrim/cmd/mutrim@v0.1.1-0.20261228030739-d0b92702947f test -p 1 -jobs 1 -per-line -matrix first -report html . ./statestore/objstate github.com/illumination-k/hakoniwa/archive"
+run = "{{vars.mutrim}} test -p 1 -jobs 1 -per-line -matrix first -report html {{vars.mutrim_packages}}"

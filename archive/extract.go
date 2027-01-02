@@ -129,7 +129,7 @@ type layerExtractor struct {
 	// visible has the directories of this layer. Those set to false are hidden by
 	// newer layers, with everything in them.
 	visible map[string]bool
-	files   map[string]struct{} // created from this layer
+	files   map[string]struct{} // created from this layer, without links
 	links   []*tar.Header
 	writers writers
 }
@@ -274,7 +274,6 @@ func (l *layerExtractor) extract(ctx context.Context, header *tar.Header) error 
 	case tar.TypeSymlink:
 		return createError(header.Name, l.root.Symlink(header.Linkname, rel))
 	case tar.TypeLink:
-		l.files[rel] = struct{}{}
 		l.links = append(l.links, header)
 		return nil
 	default: // validate leaves only regular files

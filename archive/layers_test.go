@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -141,6 +142,10 @@ func TestLayerHasOnlyChanges(t *testing.T) {
 		"another hard link": {func(t *testing.T, dir string) {
 			must(t, os.Link(filepath.Join(dir, "one"), filepath.Join(dir, "z")))
 		}, []string{"workspace/one", "workspace/two", "workspace/z"}},
+		// The other name looks as before.
+		"moved hard link": {func(t *testing.T, dir string) {
+			must(t, os.Rename(filepath.Join(dir, "x"), filepath.Join(dir, "y")))
+		}, []string{"deleted x;", "workspace/linked", "workspace/y/", "workspace/y/link"}},
 		"file that became a secret": {func(t *testing.T, dir string) {
 			must(t, os.Rename(filepath.Join(dir, "a"), filepath.Join(dir, ".ssh")))
 		}, []string{"deleted a;"}},
@@ -151,6 +156,9 @@ func TestLayerHasOnlyChanges(t *testing.T) {
 			write(t, s.dir, "a/b/file", "content")
 			write(t, s.dir, "one", "linked")
 			must(t, os.Link(filepath.Join(s.dir, "one"), filepath.Join(s.dir, "two")))
+			write(t, s.dir, "linked", "x")
+			must(t, os.Mkdir(filepath.Join(s.dir, "x"), 0o750))
+			must(t, os.Link(filepath.Join(s.dir, "linked"), filepath.Join(s.dir, "x/link")))
 			if !s.save(all) {
 				t.Fatal("the first layer is missing")
 			}
@@ -246,10 +254,14 @@ func TestExtractLayersRejectsInvalid(t *testing.T) {
 		"list without an end":           {base, packDeleted(t, "a")},
 		"empty list":                    {base, packDeleted(t, "")},
 		"empty path":                    {base, packDeleted(t, "a\x00\x00")},
+		"list that is a directory":      {base, pack(t, tar.Header{Typeflag: tar.TypeDir, Name: "deleted"})},
+		"huge list":                     {base, packDeleted(t, strings.Repeat("a", 64<<20)+"\x00")},
+		"link to a link":                {base, pack(t, file("workspace/file"), link, tar.Header{Typeflag: tar.TypeLink, Name: "workspace/other", Linkname: "workspace/link"})},
 		"path outside":                  {base, packDeleted(t, "../a\x00")},
 		"list not at the beginning":     {base, pack(t, file("workspace/a"), file("deleted"))},
 		"parent only in an older layer": {pack(t, tar.Header{Typeflag: tar.TypeDir, Name: "workspace/a"}), pack(t, file("workspace/a/b"))},
 		"link to an older layer":        {base, pack(t, link)},
+		"link to a replaced file":       {pack(t, file("workspace/file"), link), pack(t, file("workspace/file"))},
 		"link to a deleted file":        {pack(t, file("workspace/file"), link), packDeleted(t, "file\x00")},
 		"damaged older layer":           {base[:len(base)-5], pack(t, file("workspace/a"))},
 	} {
@@ -422,4 +434,40 @@ func TestPropertyLayers(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Programs can write again as soon as these return. What they write must get
+// another time than what the index has.
+func TestLayersWaitForTheClock(t *testing.T) {
+	const tick = 20 * time.Millisecond
+	dir := t.TempDir()
+	start := time.Now()
+	layer, err := archive.CreateLayer(t.Context(), dir, t.TempDir(), nil, archive.Options{})
+	must(t, err)
+	if took := time.Since(start); took < tick {
+		t.Errorf("CreateLayer took only %v", took)
+	}
+	content := read(t, layer.File.Path)
+	start = time.Now()
+	_, err = archive.ExtractLayers(t.Context(), readers(content), t.TempDir(), archive.Options{})
+	must(t, err)
+	if took := time.Since(start); took < tick {
+		t.Errorf("ExtractLayers took only %v", took)
+	}
+}
+
+// Small files are written in the background, so a failure comes late.
+func TestExtractReportsFailureToWrite(t *testing.T) {
+	const more = 100
+	headers := make([]tar.Header, 0, 1+more)
+	headers = append(headers, tar.Header{Typeflag: tar.TypeReg, Name: "workspace/" + strings.Repeat("x", 300)})
+	for i := range more {
+		headers = append(headers, tar.Header{Typeflag: tar.TypeReg, Name: fmt.Sprintf("workspace/%d", i)})
+	}
+	for _, some := range [][]tar.Header{headers, headers[:1]} {
+		err := archive.Extract(t.Context(), bytes.NewReader(pack(t, some...)), t.TempDir(), archive.Options{})
+		if !errors.Is(err, syscall.ENAMETOOLONG) {
+			t.Errorf("error = %v, want %v", err, syscall.ENAMETOOLONG)
+		}
+	}
 }
