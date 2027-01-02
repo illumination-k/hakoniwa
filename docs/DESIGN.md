@@ -88,7 +88,7 @@ type Runtime interface {
 
 ### checkpoint 手順（圧縮）
 
-ロック → 静止確認 → agent が変更分の tar.zst をローカルで確定し、チャンクごとの sha256 とサイズを報告 → coordinator が内容（sha256＋長さ）を署名に含めた presigned PUT URL を発行 → アップロード（ストレージ側がサイズとハッシュを強制検証）→ HeadObject で確認 → マニフェスト作成＝コミット。
+ロック → 静止確認 → agent が変更の有無を判定し（exec の有無からは推測しない）、変更分の tar.zst をローカルで確定し、チャンクごとの sha256 とサイズを報告 → coordinator が内容（sha256＋長さ）を署名に含めた presigned PUT URL を発行 → アップロード（ストレージ側がサイズとハッシュを強制検証）→ HeadObject で確認 → マニフェスト作成＝コミット。
 
 コミットは coordinator だけが行う。旧 Pod や二重起動した coordinator が書けるのは未参照のチャンクだけで、世代は汚れない。バイナリ形態では k8s Lease で単一性を担保する（ライブラリ形態では、同一 StateStore に対する書き手が1つになるよう利用側が保証するか、同じ Lease 相当を使う）。
 

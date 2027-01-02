@@ -85,9 +85,6 @@ func (s *session) saveWorkspace(ctx context.Context, opID string, kind Generatio
 	// is needed: the manifest is what claims it.
 	head, gen := now.head(), now.nextGen()
 	unchanged := &CheckpointResult{Gen: head, Unchanged: true}
-	if !now.dirty {
-		return unchanged, nil
-	}
 	agent, err := s.agent(now.sandbox)
 	if err != nil {
 		return nil, err

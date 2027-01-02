@@ -12,7 +12,9 @@ type contents struct {
 	rec       *SessionRecord // nil if the session does not exist
 	manifests []*Manifest    // ascending
 	sandbox   *SandboxRef    // the one of rec.EpochActive, if active
-	// dirty tells whether the workspace may differ from the head.
+	// dirty tells whether losing the sandbox may lose changes, as far as that is
+	// known without asking it. Only the sandbox knows whether there are any, so a
+	// checkpoint does not rely on this.
 	dirty bool
 	// baseCorrupt tells that the head shares chunks with a generation that could
 	// not be restored. The next checkpoint must not take over any. It implies dirty.
