@@ -57,7 +57,8 @@ jobs:
         run: |
           helm install kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy \
             --version "${KATA_VERSION}" --namespace kube-system --wait --timeout 15m \
-            --set shims.disableAll=true --set "shims.${SHIM}.enabled=true" --set debug=true
+            --set shims.disableAll=true --set "shims.${SHIM}.enabled=true" \
+            --set "defaultShim.amd64=${SHIM}" --set debug=true
           kubectl wait --for=condition=Ready node --all --timeout=300s
           kubectl run kernel --image=busybox:1.37.0 --restart=Never \
             --overrides="{\"spec\": {\"runtimeClassName\": \"kata-${SHIM}\"}}" -- uname -a
