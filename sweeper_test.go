@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -463,4 +465,48 @@ func TestEnvironmentAndLabelLimits(t *testing.T) {
 		Labels: map[string]string{"A": strings.Repeat("x", 4<<10-1)},
 	})
 	must(t, err)
+}
+
+// Whatever stops the sandbox saves changes first, also those that no command made.
+func TestChangesFromOutsideAreSaved(t *testing.T) {
+	t.Parallel()
+	for name, save := range map[string]func(e *env){
+		"checkpoint": func(e *env) { e.checkpoint(2) },
+		"restore": func(e *env) {
+			r, err := e.Restore(e.t.Context(), ns, id, hakoniwa.RestoreRequest{Gen: 1})
+			must(e.t, err)
+			if r.Saved == nil || r.Saved.Gen != 2 {
+				e.t.Errorf("saved = %+v, want generation 2", r.Saved)
+			}
+		},
+		"suspend": func(e *env) {
+			e.advance(31 * time.Minute)
+			e.wantSuspended(e.sweep(), hakoniwa.ReasonIdle, true)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			e.create()
+			e.run("echo one > file")
+			e.checkpoint(1)
+			e.writeFromOutside("file", "two\n")
+			save(e)
+			e.wantGens(2, 1)
+			_, err := e.Restore(t.Context(), ns, id, hakoniwa.RestoreRequest{Gen: 2})
+			must(t, err)
+			e.wantOutput("cat file", "two\n")
+		})
+	}
+}
+
+// writeFromOutside changes the only sandbox without Exec.
+func (e *env) writeFromOutside(name, content string) {
+	e.t.Helper()
+	refs, err := e.runtime.ListSandboxes(e.t.Context())
+	must(e.t, err)
+	if len(refs) != 1 {
+		e.t.Fatalf("there are %d sandboxes", len(refs))
+	}
+	must(e.t, os.WriteFile(filepath.Join(e.runtime.Workspace(refs[0]), name), []byte(content), 0o600))
 }

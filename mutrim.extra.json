@@ -259,6 +259,13 @@
   {
     "file": "checkpoint.go",
     "func": "(*session).saveWorkspace",
+    "original": "prepared.Unchanged",
+    "replacement": "prepared.Unchanged || !now.dirty",
+    "description": "changes that no exec made are not saved"
+  },
+  {
+    "file": "checkpoint.go",
+    "func": "(*session).saveWorkspace",
     "original": "size > limit",
     "replacement": "size < 0 && limit < 0",
     "description": "a generation that alone exceeds the limit makes all others go"

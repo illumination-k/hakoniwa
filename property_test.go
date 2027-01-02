@@ -370,6 +370,18 @@ func (m *machine) run(t *rapid.T, command, name, text string) {
 	m.model.dirty, m.model.used = true, m.model.now
 }
 
+// outside is a write that the Manager is not told about.
+func (m *machine) outside(t *rapid.T) {
+	if m.model.state != hakoniwa.StateReady {
+		return
+	}
+	name := rapid.SampledFrom([]string{"a", "b"}).Draw(t, "name")
+	text := rapid.SampledFrom([]string{"", "x", noise[0]}).Draw(t, "text")
+	m.writeFromOutside(name, text)
+	m.model.writes++
+	m.model.files[name] = file{text, m.model.writes}
+}
+
 func (m *machine) checkpoint(t *rapid.T) {
 	label := rapid.SampledFrom([]string{"", "", "one", "two"}).Draw(t, "label")
 	r, err := m.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{Label: label})
@@ -636,6 +648,7 @@ func (m *machine) repeat(t *rapid.T, weights map[string]int) {
 	do := map[string]func(*rapid.T){
 		"ensure":     m.ensure,
 		"exec":       m.exec,
+		"outside":    m.outside,
 		"checkpoint": m.checkpoint,
 		"restore":    m.restore,
 		"destroy":    m.destroy,
@@ -661,7 +674,7 @@ func TestPropertySession(t *testing.T) {
 	t.Parallel()
 	rapid.Check(t, func(t *rapid.T) {
 		checkSession(t, hakoniwa.Limits{Generations: 10_000, SandboxLifetime: 10_000 * time.Hour}, map[string]int{
-			"ensure": 5, "exec": 7, "checkpoint": 4, "restore": 3, "destroy": 1, "invalid": 1,
+			"ensure": 5, "exec": 7, "outside": 2, "checkpoint": 4, "restore": 3, "destroy": 1, "invalid": 1,
 			"pass": 1, "sweep": 1, "lose": 1, "replace": 1,
 		})
 	})
@@ -707,7 +720,7 @@ func TestPropertyLifetime(t *testing.T) {
 	t.Parallel()
 	rapid.Check(t, func(t *rapid.T) {
 		checkSession(t, hakoniwa.Limits{Generations: 3, SandboxLifetime: 45 * time.Minute}, map[string]int{
-			"ensure": 5, "exec": 3, "checkpoint": 1, "restore": 1, "destroy": 2,
+			"ensure": 5, "exec": 3, "outside": 1, "checkpoint": 1, "restore": 1, "destroy": 2,
 			"pass": 6, "sweep": 4, "collect": 3, "replace": 1,
 		})
 	})

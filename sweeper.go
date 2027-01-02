@@ -98,7 +98,7 @@ func (s *session) suspend(ctx context.Context, reason string) *operation {
 				if reason != ReasonExpired {
 					return nil, fmt.Errorf("save the workspace before suspending: %w", err)
 				}
-				slog.Error("changes are lost with an expired sandbox", "session_key", s.key, "error", err)
+				slog.Error("expired sandbox is stopped without saving it", "session_key", s.key, "error", err)
 			}
 		}
 		err := s.appendState(ctx, opID, func(rec *SessionRecord) error {
