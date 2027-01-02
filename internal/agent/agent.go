@@ -6,6 +6,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,15 +22,19 @@ import (
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
 )
 
-// Config configures an Agent. All fields are required except Env.
+// Config configures an Agent. All fields are required except Env
+// and ChunkBytes.
 type Config struct {
 	Credentials agentapi.Credentials
 	// WorkspaceDir is what checkpoints contain.
 	WorkspaceDir string
 	// TmpDir is the TMPDIR of commands. It is not part of checkpoints.
 	TmpDir string
-	// ArchiveDir holds an archive while it is transferred.
+	// ArchiveDir holds an archive until it is uploaded.
 	ArchiveDir string
+	// ChunkBytes is the size of the parts that archives are uploaded in, as the
+	// storage limits that of objects. 0 is 512 MiB.
+	ChunkBytes int64
 	// Env is the base environment of commands.
 	Env []string
 	// StopProcesses ends all processes other than the agent and returns once
@@ -49,14 +54,27 @@ type Agent struct {
 	// preparing is set while staged is being made.
 	preparing bool
 	execs     []*execution // the most recent ones, oldest first
-	staged    *stagedArchive
+	staged    *stagedLayer
+
+	// saved describes the workspace as of the generation that it was last restored
+	// from or saved to, and prepared as of the last prepared checkpoint. Whether
+	// that became a generation is only known from the next request. Only the
+	// operation in progress uses them, without a.mu.
+	saved, prepared snapshot
 }
 
-// stagedArchive is a prepared checkpoint.
-type stagedArchive struct {
+// snapshot describes the workspace at the time of an operation.
+type snapshot struct {
+	opID  string
+	index *archive.Index
+}
+
+// stagedLayer is a prepared checkpoint.
+type stagedLayer struct {
 	opID     string
-	file     *archive.File
-	uploaded bool
+	path     string
+	response *agentapi.PrepareResponse
+	uploaded int // the number of chunks
 }
 
 // New checks config and returns an idle Agent.
@@ -84,6 +102,7 @@ func New(config Config) (*Agent, error) {
 			return nil, fmt.Errorf("agent: %s and the workspace %s overlap", dir, config.WorkspaceDir)
 		}
 	}
+	config.ChunkBytes = cmp.Or(config.ChunkBytes, 512<<20)
 	return &Agent{config: config, storage: newStorageClient()}, nil
 }
 
@@ -124,7 +143,7 @@ func (a *Agent) end() {
 // dropStaged requires a.mu.
 func (a *Agent) dropStaged() {
 	if a.staged != nil {
-		removeFile(a.staged.file.Path)
+		removeFile(a.staged.path)
 		a.staged = nil
 	}
 }

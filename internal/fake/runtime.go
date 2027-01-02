@@ -22,6 +22,9 @@ import (
 // this machine: there is no isolation at all. Processes that a command leaves
 // behind are not stopped either, as only PID 1 can do that.
 type Runtime struct {
+	// ChunkBytes is that of agent.Config for new sandboxes.
+	ChunkBytes int64
+
 	dir string
 
 	mu        sync.Mutex
@@ -71,6 +74,7 @@ func (r *Runtime) CreateSandbox(ctx context.Context, spec hakoniwa.SandboxSpec) 
 		WorkspaceDir:  filepath.Join(dir, "workspace"),
 		TmpDir:        filepath.Join(dir, "tmp"),
 		ArchiveDir:    filepath.Join(dir, "archive"),
+		ChunkBytes:    r.ChunkBytes,
 		Env:           []string{"PATH=" + os.Getenv("PATH")},
 		StopProcesses: func(context.Context) error { return nil },
 	}

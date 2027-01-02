@@ -32,11 +32,15 @@ func TestNewIDs(t *testing.T) {
 
 func TestManifestValidate(t *testing.T) {
 	t.Parallel()
+	chunk := func(path string) Chunk { return Chunk{Path: path, SHA256: strings.Repeat("0a", 32), Bytes: 1} }
 	valid := func() *Manifest {
 		return &Manifest{
 			Format: ManifestFormat, Namespace: "acme", SessionID: "s1", Incarnation: newID(""),
 			Gen: 3, ParentGen: 1, Epoch: 1, OpID: newID(opIDPrefix), Kind: KindAuto,
-			Archive:   ArchiveInfo{Path: "gens/x", SHA256: strings.Repeat("0a", 32), Bytes: 1},
+			Layers: []Layer{
+				{Chunks: []Chunk{chunk("gens/x"), chunk("gens/y")}},
+				{Chunks: []Chunk{chunk("gens/z")}},
+			},
 			CreatedAt: time.Unix(1, 0),
 		}
 	}
@@ -65,12 +69,15 @@ func TestManifestValidate(t *testing.T) {
 		"its own parent":      func(m *Manifest) { m.ParentGen = m.Gen },
 		"epoch":               func(m *Manifest) { m.Epoch = 0 },
 		"kind":                func(m *Manifest) { m.Kind = "" },
-		"no path":             func(m *Manifest) { m.Archive.Path = "" },
-		"path to the session": func(m *Manifest) { m.Archive.Path = "." },
-		"path outside":        func(m *Manifest) { m.Archive.Path = "../s-other/gens/x" },
-		"no hash":             func(m *Manifest) { m.Archive.SHA256 = "" },
-		"uppercase hash":      func(m *Manifest) { m.Archive.SHA256 = strings.Repeat("0A", 32) },
-		"empty archive":       func(m *Manifest) { m.Archive.Bytes = 0 },
+		"no path":             func(m *Manifest) { m.Layers[1].Chunks[0].Path = "" },
+		"path to the session": func(m *Manifest) { m.Layers[1].Chunks[0].Path = "." },
+		"path outside":        func(m *Manifest) { m.Layers[1].Chunks[0].Path = "../s-other/gens/x" },
+		"no hash":             func(m *Manifest) { m.Layers[1].Chunks[0].SHA256 = "" },
+		"uppercase hash":      func(m *Manifest) { m.Layers[1].Chunks[0].SHA256 = strings.Repeat("0A", 32) },
+		"empty chunk":         func(m *Manifest) { m.Layers[1].Chunks[0].Bytes = 0 },
+		"no layers":           func(m *Manifest) { m.Layers = nil },
+		"no chunks":           func(m *Manifest) { m.Layers[1].Chunks = nil },
+		"the same path twice": func(m *Manifest) { m.Layers[1].Chunks[0].Path = "gens/x" },
 		"file_count":          func(m *Manifest) { m.Content.FileCount = -1 },
 		"created_at":          func(m *Manifest) { m.CreatedAt = time.Time{} },
 	} {

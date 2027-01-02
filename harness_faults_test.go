@@ -28,7 +28,7 @@ const (
 	callPresignPut    = "presign an upload"
 	callPresignGet    = "presign a download"
 	callHead          = "verify the upload"
-	callDeleteArchive = "delete an archive"
+	callDeleteChunk   = "delete a chunk"
 	callCreate        = "create a sandbox"
 	callDelete        = "delete a sandbox"
 	callListSessions  = "list the sessions"
@@ -48,8 +48,8 @@ type faults struct {
 	hide atomic.Bool
 	// deaf makes all agents unreachable.
 	deaf atomic.Bool
-	// lying makes agents report a negative file_count.
-	lying atomic.Bool
+	// lie changes what agents answer.
+	lie atomic.Pointer[lie]
 }
 
 // fail makes the next call of that name fail, either without an effect or,
@@ -174,7 +174,7 @@ func (o faultyObjects) List(ctx context.Context, prefix string) ([]hakoniwa.Obje
 }
 
 func (o faultyObjects) Delete(ctx context.Context, key string) error {
-	return o.faults.call(callDeleteArchive, func() error { return o.ObjectStore.Delete(ctx, key) })
+	return o.faults.call(callDeleteChunk, func() error { return o.ObjectStore.Delete(ctx, key) })
 }
 
 type faultyRuntime struct {
@@ -201,16 +201,21 @@ func (r faultyRuntime) AgentClient(ref *hakoniwa.SandboxRef) (client *http.Clien
 		client, baseURL, err = r.Runtime.AgentClient(ref)
 		return err
 	})
-	if err == nil && r.faults.lying.Load() {
-		client = &http.Client{Transport: lyingAgent{client.Transport}}
+	if lie := r.faults.lie.Load(); err == nil && lie != nil {
+		client = &http.Client{Transport: lyingAgent{client.Transport, lie}}
 	}
 	return client, baseURL, err
 }
 
-// lyingAgent changes what the agent says about its archives.
-type lyingAgent struct{ http.RoundTripper }
+type lie struct {
+	instead *regexp.Regexp
+	say     string
+}
 
-var fileCount = regexp.MustCompile(`"file_count":[0-9]+`)
+type lyingAgent struct {
+	http.RoundTripper
+	lie *lie
+}
 
 func (a lyingAgent) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := a.RoundTripper.RoundTrip(req)
@@ -221,7 +226,7 @@ func (a lyingAgent) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, errors.Join(err, resp.Body.Close())
 	}
-	body = fileCount.ReplaceAll(body, []byte(`"file_count":-1`))
+	body = a.lie.instead.ReplaceAll(body, []byte(a.lie.say))
 	resp.ContentLength = int64(len(body))
 	resp.Header.Del("Content-Length")
 	original := resp.Body

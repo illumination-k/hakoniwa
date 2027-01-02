@@ -81,10 +81,17 @@ func ManifestPath(gen int64) string {
 	return fmt.Sprintf("gens/%010d.json", gen)
 }
 
-// ArchivePath returns the path to upload a new archive to. To find an existing
-// archive use Manifest.Archive.Path instead; the file name is not a contract.
-func ArchivePath(gen int64, opID string) string {
-	return fmt.Sprintf("gens/%010d-%s.tar.zst", gen, opID)
+// maxChunks is how many chunks of a layer fit the four-digit paths.
+const maxChunks = 10_000
+
+// chunkPattern is for path.Match and matches every ChunkPath.
+const chunkPattern = "gens/*.[0-9][0-9][0-9][0-9]"
+
+// ChunkPath returns the path to upload a chunk of a new layer to, counting from
+// 0. To find existing chunks use Manifest.Layers instead; the file name is not a
+// contract.
+func ChunkPath(gen int64, opID string, number int) string {
+	return fmt.Sprintf("gens/%010d-%s.%04d", gen, opID, number)
 }
 
 const opIDPrefix = "op_"

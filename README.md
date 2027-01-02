@@ -31,10 +31,11 @@ The full design is in [docs/DESIGN.md](docs/DESIGN.md) (Japanese).
 What is there:
 
 - the session operations below, as a Go library and over REST;
-- checkpoints of the workspace as complete tar+zstd archives;
+- checkpoints of the workspace that store only what changed, as tar+zstd
+  archives;
 - takeover of running sandboxes, and of a running exec, after a restart;
 - background work: suspending idle sandboxes, noticing lost ones, deleting
-  expired sessions, stray Pods, old state records and unused archives;
+  expired sessions, stray Pods, old state records and unused chunks of archives;
 - limits per session, and on running sandboxes per namespace;
 - one API key per namespace.
 
@@ -57,8 +58,10 @@ same-session rollback only), and a highly available server.
 ## Guarantees
 
 - **A generation is complete or does not exist.** Creating its manifest is the
-  commit, and that happens only after the archive was stored. Later corruption
-  is noticed on restore, which then fails and leaves the session as it was.
+  commit, and that happens only after everything it needs was stored. Later
+  corruption is noticed on restore, which then fails and leaves the session as it
+  was. Generations share what did not change between them, so one damaged object
+  can affect several.
 - **Changes are never lost silently.** A session that lost its sandbox, or may
   have lost changes with it, is suspended as not clean: `Ensure` refuses to
   resume it, and only an explicit `Restore` goes on from the last checkpoint.
@@ -74,7 +77,7 @@ Uploads differ by storage:
 
 | What is uploaded                          | S3-compatible storage    | Azure Blob Storage                 |
 | ----------------------------------------- | ------------------------ | ---------------------------------- |
-| replaces an existing archive              | only by the same content | refused                            |
+| replaces an existing object               | only by the same content | refused                            |
 | has another size than announced           | refused                  | noticed before the commit          |
 | has other content of the announced length | refused                  | noticed only on restore: data loss |
 | verified with                             | RustFS 1.1.0             | Azurite, not the real service      |
@@ -88,8 +91,11 @@ Uploads differ by storage:
   refuses with `ErrRollbackRequired` if that would lose changes, and with
   `ErrSessionDestroyed` for a destroyed ID unless asked to reattach.
 - `Exec` never resumes a session: it fails with `ErrSessionSuspended`.
-- `Checkpoint` saves the workspace as a new generation if it changed. An empty
-  workspace is generation 0, which always exists.
+- `Checkpoint` saves the workspace as a new generation if it changed, which
+  includes writing the same content again. An empty workspace is generation 0,
+  which always exists. It uploads what changed since the head, and now and then
+  more of it, to keep the number of layers small. How that works is in
+  [docs/DESIGN-layers.md](docs/DESIGN-layers.md) (Japanese).
 - `Restore` starts a new sandbox from any generation and switches to it. This
   is the only way to go on after losing changes. By default (`keep_current:
   true` over REST) it first saves the current workspace as a `pre_restore`
@@ -110,7 +116,7 @@ false. In short:
   but not during an operation. If saving fails then, its changes are lost and
   the session is not clean.
 - Data of a destroyed session is deleted within an hour after its retention
-  time. State records that were superseded and archives that never became a
+  time. State records that were superseded and uploads that never became a
   generation go after 24 hours.
 - A session whose sandbox is gone is suspended as `pod_lost`. It is clean if no
   exec was started since the head was committed or restored. A restart of the
@@ -137,7 +143,7 @@ deployments is behind three interfaces:
 | Interface     | Purpose                                | Implementations                               |
 | ------------- | -------------------------------------- | --------------------------------------------- |
 | `StateStore`  | Session state and generation manifests | `statestore/objstate` (object storage, no DB) |
-| `ObjectStore` | Generation archives                    | `objectstore/s3`, `objectstore/azureblob`     |
+| `ObjectStore` | The contents of generations            | `objectstore/s3`, `objectstore/azureblob`     |
 | `Runtime`     | Sandboxes and access to their agent    | `runtime/kube` (plain Pods)                   |
 
 To write your own:
@@ -167,8 +173,8 @@ What is left is:
 - an upload can only create the blob, never replace it;
 - a wrong size is noticed before the generation is committed (`HeadObject`);
 - wrong content of the right size is noticed **only on restore**, when the
-  archive is checked against the SHA-256 in the manifest. The generation is
-  lost by then; the corruption is detected, not prevented.
+  content is checked against the SHA-256 in the manifest. By then, all
+  generations that share it are lost; the corruption is detected, not prevented.
 
 Treat the Azure preset as experimental. Use S3-compatible storage that passes
 the full suite where this matters.
@@ -371,8 +377,8 @@ go run ./cmd/hakoniwa version
   deterministic and can be restored (`archive`). A failure prints the
   flags that reproduce it; `-rapid.checks=1000` searches longer.
 - **Mutation tests** with [mutrim](https://github.com/illumination-k/mutrim) show
-  which changes to the root package, `statestore/objstate` and `archive`
-  no test notices. They are informational: CI runs them weekly and on demand, not
+  which changes to the root package, `internal/agent`,
+  `statestore/objstate` and `archive` no test notices. They are informational: CI runs them weekly and on demand, not
   for pull requests, and no score fails the job. To run them locally, which is
   slow, use the task below. It prints a JSON summary and writes the details to
   `.mutrim/`, such as `mutation-report.html`.

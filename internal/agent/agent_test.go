@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -43,6 +44,7 @@ func newSandbox(t *testing.T) *sandbox {
 		WorkspaceDir: t.TempDir(),
 		TmpDir:       t.TempDir(),
 		ArchiveDir:   t.TempDir(),
+		ChunkBytes:   100,
 		Env:          []string{"PATH=" + os.Getenv("PATH"), "BASE=base"},
 	}}
 	s.config.StopProcesses = func(context.Context) error {
@@ -311,25 +313,38 @@ func newStorage(t *testing.T) storage {
 	return storage{store}
 }
 
-func (s storage) presignPut(t *testing.T, p *agentapi.PrepareResponse) agentapi.UploadRequest {
+// presignPut stores the chunks as key.0, key.1 and so on.
+func (s storage) presignPut(t *testing.T, key string, p *agentapi.PrepareResponse) agentapi.UploadRequest {
 	t.Helper()
-	sum, err := hex.DecodeString(p.SHA256)
-	must(t, err)
-	presigned, err := s.PresignPut(t.Context(), "archive", sum, p.Bytes, time.Minute)
-	must(t, err)
-	return agentapi.UploadRequest{URL: presigned.URL, Headers: presigned.SignedHeaders}
+	var req agentapi.UploadRequest
+	for i, chunk := range p.Chunks {
+		sum, err := hex.DecodeString(chunk.SHA256)
+		must(t, err)
+		presigned, err := s.PresignPut(t.Context(), fmt.Sprintf("%s.%d", key, i), sum, chunk.Bytes, time.Minute)
+		must(t, err)
+		req.Chunks = append(req.Chunks, agentapi.Upload{URL: presigned.URL, Headers: presigned.SignedHeaders})
+	}
+	return req
 }
 
-func (s storage) presignGet(t *testing.T, key string, p *agentapi.PrepareResponse) agentapi.RestoreRequest {
+func (s storage) presignGet(t *testing.T, key string, p *agentapi.PrepareResponse) agentapi.DownloadLayer {
 	t.Helper()
-	url, err := s.PresignGet(t.Context(), key, time.Minute)
-	must(t, err)
-	return agentapi.RestoreRequest{URL: url, SHA256: p.SHA256, Bytes: p.Bytes, MaxBytes: maxBytes, MaxFiles: maxFiles}
+	var layer agentapi.DownloadLayer
+	for i, chunk := range p.Chunks {
+		url, err := s.PresignGet(t.Context(), fmt.Sprintf("%s.%d", key, i), time.Minute)
+		must(t, err)
+		layer.Chunks = append(layer.Chunks, agentapi.Download{URL: url, Chunk: chunk})
+	}
+	return layer
 }
 
-func (s *sandbox) prepare(t *testing.T, opID string) *agentapi.PrepareResponse {
+func restoreRequest(opID string, layers ...agentapi.DownloadLayer) agentapi.RestoreRequest {
+	return agentapi.RestoreRequest{OpID: opID, Layers: layers, MaxBytes: maxBytes, MaxFiles: maxFiles}
+}
+
+func (s *sandbox) prepare(t *testing.T, opID, headOpID string) *agentapi.PrepareResponse {
 	t.Helper()
-	p, err := s.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: opID, MaxBytes: maxBytes, MaxFiles: maxFiles})
+	p, err := s.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: opID, HeadOpID: headOpID, MaxBytes: maxBytes, MaxFiles: maxFiles})
 	must(t, err)
 	return p
 }
@@ -339,26 +354,34 @@ func TestCheckpointAndRestore(t *testing.T) {
 	s.write(t, "file", "content")
 	s.write(t, ".env", "secret")
 
-	p := s.prepare(t, "op1")
+	p := s.prepare(t, "op1", "")
+	if p.Unchanged || p.Keep != 0 || len(p.Chunks) < 2 {
+		t.Errorf("prepared %+v, want everything in several chunks", p)
+	}
 	if p.Content.FileCount != 1 || strings.Join(p.Content.Roots, ",") != "workspace" || strings.Join(p.Content.ExcludesApplied, ",") != "secrets" {
 		t.Errorf("content = %+v", p.Content)
 	}
-	if again := s.prepare(t, "op1"); again.SHA256 != p.SHA256 || s.archives(t) != 1 {
+	if again := s.prepare(t, "op1", ""); !slices.Equal(again.Chunks, p.Chunks) || s.archives(t) != 1 {
 		t.Errorf("repeated prepare = %+v with %d archives, want the same one", again, s.archives(t))
 	}
-	upload := store.presignPut(t, p)
+	upload := store.presignPut(t, "archive", p)
 	must(t, s.CommitUpload(t.Context(), "op1", upload))
-	info, err := store.Head(t.Context(), "archive")
-	must(t, err)
-	if hex.EncodeToString(info.SHA256) != p.SHA256 || info.Size != p.Bytes {
-		t.Errorf("stored %x (%d bytes), want %s (%d bytes)", info.SHA256, info.Size, p.SHA256, p.Bytes)
+	for i, chunk := range p.Chunks {
+		info, err := store.Head(t.Context(), fmt.Sprintf("archive.%d", i))
+		must(t, err)
+		if hex.EncodeToString(info.SHA256) != chunk.SHA256 || info.Size != chunk.Bytes {
+			t.Errorf("stored %x (%d bytes), want %+v", info.SHA256, info.Size, chunk)
+		}
 	}
 	// A repeated upload must not reach storage, which may refuse to overwrite.
-	must(t, store.Delete(t.Context(), "archive"))
+	stored, err := store.Get(t.Context(), "archive.0")
+	must(t, err)
+	must(t, store.Delete(t.Context(), "archive.0"))
 	must(t, s.CommitUpload(t.Context(), "op1", upload))
-	if _, err = store.Head(t.Context(), "archive"); err == nil {
+	if _, err = store.Head(t.Context(), "archive.0"); err == nil {
 		t.Error("the archive was uploaded twice")
 	}
+	must(t, store.Create(t.Context(), "archive.0", stored))
 	must(t, s.FinishCheckpoint(t.Context(), "op1"))
 	must(t, s.FinishCheckpoint(t.Context(), "op1"))
 	if s.archives(t) != 0 {
@@ -366,20 +389,12 @@ func TestCheckpointAndRestore(t *testing.T) {
 	}
 	wantCode(t, "upload after finish", s.CommitUpload(t.Context(), "op1", upload), agentapi.CodeNotFound)
 
-	// An unchanged workspace is recognized by its SHA-256.
-	unchanged := s.prepare(t, "op2")
-	if unchanged.SHA256 != p.SHA256 {
-		t.Error("an unchanged workspace gives a different archive")
-	}
-	must(t, s.CommitUpload(t.Context(), "op2", store.presignPut(t, unchanged)))
-	must(t, s.FinishCheckpoint(t.Context(), "op2"))
-
 	target := newSandbox(t)
 	target.write(t, "stale", "x")
 	must(t, os.MkdirAll(filepath.Join(target.config.WorkspaceDir, "readonly/sub"), 0o750))
 	must(t, os.Chmod(filepath.Join(target.config.WorkspaceDir, "readonly"), 0o500)) //nolint:gosec // on purpose
-	must(t, target.Restore(t.Context(), store.presignGet(t, "archive", p)))
-	if target.exists("stale") || target.exists("readonly") || target.exists(".env") || target.archives(t) != 0 {
+	must(t, target.Restore(t.Context(), restoreRequest("op1", store.presignGet(t, "archive", p))))
+	if target.exists("stale") || target.exists("readonly") || target.exists(".env") {
 		t.Error("restore did not leave exactly the archived files")
 	}
 	if r := target.run(t, shell("e1", "cat file")); string(r.Stdout) != "content" {
@@ -387,17 +402,64 @@ func TestCheckpointAndRestore(t *testing.T) {
 	}
 }
 
+// The agent is not told whether a checkpoint became a generation. It finds out by
+// which one the next checkpoint is to be compared with.
+func TestCheckpointBuildsOnHead(t *testing.T) {
+	s, store := newSandbox(t), newStorage(t)
+	want := func(p *agentapi.PrepareResponse, unchanged bool, keep int) *agentapi.PrepareResponse {
+		t.Helper()
+		if p.Unchanged != unchanged || p.Keep != keep || (len(p.Chunks) == 0) != unchanged {
+			t.Errorf("prepared %+v, want unchanged = %t, keep %d", p, unchanged, keep)
+		}
+		return p
+	}
+	upload := func(opID string, p *agentapi.PrepareResponse) {
+		t.Helper()
+		must(t, s.CommitUpload(t.Context(), opID, store.presignPut(t, opID, p)))
+		must(t, s.FinishCheckpoint(t.Context(), opID))
+	}
+	want(s.prepare(t, "op0", ""), true, 0)
+	if s.archives(t) != 0 {
+		t.Error("the archive of an empty workspace was left behind")
+	}
+	// Large enough for small changes to go into a layer of their own.
+	s.write(t, "large", strings.Repeat("x", 3<<20))
+	first := want(s.prepare(t, "op1", ""), false, 0)
+	upload("op1", first)
+	want(s.prepare(t, "op2", "op1"), true, 0)
+
+	s.write(t, "a", "a")
+	want(s.prepare(t, "op3", "op1"), false, 1) // never becomes a generation
+	s.write(t, "b", "b")
+	second := want(s.prepare(t, "op4", "op1"), false, 1)
+	upload("op4", second)
+	want(s.prepare(t, "op5", "op4"), true, 0)
+	want(s.prepare(t, "op6", "unknown"), false, 0)
+
+	target := newSandbox(t)
+	must(t, target.Restore(t.Context(), restoreRequest("op4", store.presignGet(t, "op1", first), store.presignGet(t, "op4", second))))
+	if !target.exists("large") || !target.exists("a") || !target.exists("b") {
+		t.Error("restored files are missing")
+	}
+	want(target.prepare(t, "op7", "op4"), true, 0)
+	target.write(t, "c", "c")
+	want(target.prepare(t, "op8", "op4"), false, 1)
+	if target.Restore(t.Context(), restoreRequest("op9", store.presignGet(t, "missing", first))) == nil {
+		t.Error("restored a missing object")
+	}
+	want(target.prepare(t, "op10", "op4"), false, 0)
+}
+
 func TestCheckpointNeedsQuiescence(t *testing.T) {
 	s := newSandbox(t)
 	release, result := s.block(t, "e1")
 	_, err := s.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: "op", MaxBytes: maxBytes, MaxFiles: maxFiles})
 	wantCode(t, "prepare", err, agentapi.CodeBusy)
-	wantCode(t, "restore", s.Restore(t.Context(), agentapi.RestoreRequest{
-		URL: "http://storage.invalid", SHA256: strings.Repeat("0", 64), Bytes: 1, MaxBytes: 1, MaxFiles: maxFiles,
-	}), agentapi.CodeBusy)
+	wantCode(t, "restore", s.Restore(t.Context(), restoreRequest("op", agentapi.DownloadLayer{})), agentapi.CodeBusy)
 	release()
 	<-result
-	s.prepare(t, "op")
+	s.write(t, "file", "")
+	s.prepare(t, "op", "")
 }
 
 func TestStatus(t *testing.T) {
@@ -417,7 +479,8 @@ func TestStatus(t *testing.T) {
 	<-result
 	want(agentapi.Status{})
 
-	s.prepare(t, "op1")
+	s.write(t, "file", "")
+	s.prepare(t, "op1", "")
 	want(agentapi.Status{Checkpointing: true})
 	must(t, s.FinishCheckpoint(t.Context(), "op1"))
 	want(agentapi.Status{})
@@ -425,8 +488,9 @@ func TestStatus(t *testing.T) {
 
 func TestNewOperationDropsAbandonedCheckpoint(t *testing.T) {
 	s := newSandbox(t)
-	s.prepare(t, "op1")
-	s.prepare(t, "op2")
+	s.write(t, "file", "")
+	s.prepare(t, "op1", "")
+	s.prepare(t, "op2", "")
 	if got := s.archives(t); got != 1 {
 		t.Errorf("%d archives, want only the newer", got)
 	}
@@ -457,9 +521,9 @@ func TestFileLimitAppliesBothWays(t *testing.T) {
 		t.Error("the partial archive was left behind")
 	}
 
-	p := s.prepare(t, "op2")
-	must(t, s.CommitUpload(t.Context(), "op2", store.presignPut(t, p)))
-	req := store.presignGet(t, "archive", p)
+	p := s.prepare(t, "op2", "")
+	must(t, s.CommitUpload(t.Context(), "op2", store.presignPut(t, "archive", p)))
+	req := restoreRequest("op2", store.presignGet(t, "archive", p))
 	req.MaxFiles = 1
 	wantCode(t, "restore", s.Restore(t.Context(), req), agentapi.CodeTooLarge)
 	req.MaxFiles = 2
@@ -468,51 +532,71 @@ func TestFileLimitAppliesBothWays(t *testing.T) {
 
 func TestUploadFailuresCanBeRetried(t *testing.T) {
 	s, store := newSandbox(t), newStorage(t)
-	p := s.prepare(t, "op")
+	store.AcceptAnyUpload = true // and refuse to overwrite
+	s.write(t, "file", "content")
+	p := s.prepare(t, "op", "")
+	if len(p.Chunks) < 2 {
+		t.Fatalf("there are %d chunks, too few for this test", len(p.Chunks))
+	}
+	upload := store.presignPut(t, "archive", p)
+	commit := func(last agentapi.Upload) error {
+		req := agentapi.UploadRequest{Chunks: slices.Clone(upload.Chunks)}
+		req.Chunks[len(req.Chunks)-1] = last
+		return s.CommitUpload(t.Context(), "op", req)
+	}
 
-	wrong := *p
-	wrong.SHA256 = strings.Repeat("0", 64)
-	wantCode(t, "rejected by storage", s.CommitUpload(t.Context(), "op", store.presignPut(t, &wrong)), agentapi.CodeStorage)
+	wantCode(t, "too few chunks", s.CommitUpload(t.Context(), "op", agentapi.UploadRequest{Chunks: upload.Chunks[1:]}), agentapi.CodeBadRequest)
+	expired, err := store.PresignPut(t.Context(), "expired", nil, 1, -time.Minute)
+	must(t, err)
+	wantCode(t, "rejected by storage", commit(agentapi.Upload{URL: expired.URL}), agentapi.CodeStorage)
 
 	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("followed a redirect") }))
 	defer elsewhere.Close()
 	redirect := httptest.NewServer(http.RedirectHandler(elsewhere.URL, http.StatusTemporaryRedirect))
 	defer redirect.Close()
-	wantCode(t, "redirect", s.CommitUpload(t.Context(), "op", agentapi.UploadRequest{URL: redirect.URL}), agentapi.CodeStorage)
+	wantCode(t, "redirect", commit(agentapi.Upload{URL: redirect.URL}), agentapi.CodeStorage)
 
-	err := s.CommitUpload(t.Context(), "op", agentapi.UploadRequest{URL: "http://127.0.0.1:1/?signature=hunter2"})
+	err = commit(agentapi.Upload{URL: "http://127.0.0.1:1/?signature=hunter2"})
 	wantCode(t, "unreachable", err, agentapi.CodeStorage)
 	if strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("the error reveals the presigned URL: %v", err)
 	}
-	must(t, s.CommitUpload(t.Context(), "op", store.presignPut(t, p)))
+	must(t, s.CommitUpload(t.Context(), "op", upload))
+	must(t, newSandbox(t).Restore(t.Context(), restoreRequest("op", store.presignGet(t, "archive", p))))
 }
 
 func TestRestoreRejectsWrongArchives(t *testing.T) {
 	s, store := newSandbox(t), newStorage(t)
 	s.write(t, "file", "content")
-	garbage := []byte("not an archive")
-	must(t, store.Create(t.Context(), "garbage", garbage))
-	sum := sha256.Sum256(garbage)
-	announced := &agentapi.PrepareResponse{SHA256: hex.EncodeToString(sum[:]), Bytes: int64(len(garbage))}
+	p := s.prepare(t, "op", "")
+	must(t, s.CommitUpload(t.Context(), "op", store.presignPut(t, "archive", p)))
+	layer := store.presignGet(t, "archive", p)
+	last := len(layer.Chunks) - 1
 
-	for name, change := range map[string]func(*agentapi.RestoreRequest){
-		"wrong hash": func(r *agentapi.RestoreRequest) { r.SHA256 = strings.Repeat("0", 64) },
-		"too short":  func(r *agentapi.RestoreRequest) { r.Bytes++ },
-		"too long":   func(r *agentapi.RestoreRequest) { r.Bytes-- },
+	garbage := []byte("not an archive")
+	must(t, store.Create(t.Context(), "garbage.0", garbage))
+	sum := sha256.Sum256(garbage)
+	announced := &agentapi.PrepareResponse{Chunks: []agentapi.Chunk{{SHA256: hex.EncodeToString(sum[:]), Bytes: int64(len(garbage))}}}
+
+	for name, tt := range map[string]struct {
+		change func(*agentapi.RestoreRequest)
+		want   agentapi.ErrorCode
+	}{
+		// All that is wrong is what was announced.
+		"wrong hash":     {func(r *agentapi.RestoreRequest) { r.Layers[0].Chunks[last].SHA256 = strings.Repeat("0", 64) }, agentapi.CodeCorrupt},
+		"too short":      {func(r *agentapi.RestoreRequest) { r.Layers[0].Chunks[last].Bytes++ }, agentapi.CodeCorrupt},
+		"too long":       {func(r *agentapi.RestoreRequest) { r.Layers[0].Chunks[0].Bytes-- }, agentapi.CodeCorrupt},
+		"missing chunk":  {func(r *agentapi.RestoreRequest) { r.Layers[0].Chunks = r.Layers[0].Chunks[:last] }, agentapi.CodeCorrupt},
+		"missing object": {func(r *agentapi.RestoreRequest) { r.Layers[0] = store.presignGet(t, "missing", announced) }, agentapi.CodeStorage},
+		"not an archive": {func(r *agentapi.RestoreRequest) { r.Layers[0] = store.presignGet(t, "garbage", announced) }, agentapi.CodeCorrupt},
+		"no layers":      {func(r *agentapi.RestoreRequest) { r.Layers = nil }, agentapi.CodeBadRequest},
+		"no op_id":       {func(r *agentapi.RestoreRequest) { r.OpID = "" }, agentapi.CodeBadRequest},
 	} {
-		req := store.presignGet(t, "garbage", announced)
-		change(&req)
-		wantCode(t, name, s.Restore(t.Context(), req), agentapi.CodeCorrupt)
-		if !s.exists("file") {
-			t.Fatalf("%s: the workspace was cleared for an archive that was never valid", name)
-		}
+		req := restoreRequest("op", agentapi.DownloadLayer{Chunks: slices.Clone(layer.Chunks)})
+		tt.change(&req)
+		wantCode(t, name, s.Restore(t.Context(), req), tt.want)
 	}
-	wantCode(t, "missing object", s.Restore(t.Context(), store.presignGet(t, "missing", announced)), agentapi.CodeStorage)
-	wantCode(t, "not an archive", s.Restore(t.Context(), store.presignGet(t, "garbage", announced)), agentapi.CodeCorrupt)
-	if s.archives(t) != 0 {
-		t.Error("a failed restore left its download behind")
-	}
+	must(t, s.Restore(t.Context(), restoreRequest("op", layer)))
 }
 
 func TestNewRejectsBadConfig(t *testing.T) {

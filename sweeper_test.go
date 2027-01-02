@@ -275,15 +275,15 @@ func TestUnusedArchivesAreDeleted(t *testing.T) {
 	create := func(session, path string) {
 		must(t, e.store.Create(t.Context(), hakoniwa.SessionPrefix(ns, session)+path, []byte("x")))
 	}
-	create(id, hakoniwa.ArchivePath(3, "op-abandoned"))
+	create(id, hakoniwa.ChunkPath(3, "op-abandoned", 0))
 	create(id, "gens/unknown")
-	create("no-record", hakoniwa.ArchivePath(1, "op-late"))
-	create("damaged", hakoniwa.ArchivePath(1, foreignOpID))
+	create("no-record", hakoniwa.ChunkPath(1, "op-late", 0))
+	create("damaged", hakoniwa.ChunkPath(1, foreignOpID, 0))
 	must(t, e.states.CommitGeneration(t.Context(), ns, "damaged", foreignManifest("damaged")))
 
 	e.advance(24*time.Hour - time.Minute)
 	e.Collect(t.Context())
-	if got := e.objects(".tar.zst"); got != 5 {
+	if got := e.chunks(); got != 5 {
 		t.Errorf("%d archives, want all 5", got)
 	}
 	e.advance(2 * time.Minute)
@@ -291,7 +291,7 @@ func TestUnusedArchivesAreDeleted(t *testing.T) {
 	if e.objects("op-abandoned") != 0 || e.objects("op-late") != 0 {
 		t.Error("unused archives are left")
 	}
-	if got := e.objects(".tar.zst"); got != 3 || e.objects("gens/unknown") != 1 {
+	if got := e.chunks(); got != 3 || e.objects("gens/unknown") != 1 {
 		t.Errorf("%d archives, want 3, and what is unknown", got)
 	}
 	_, err := e.Restore(t.Context(), ns, id, hakoniwa.RestoreRequest{Gen: 1})
@@ -331,7 +331,7 @@ func TestCollectKeepsNewGenerations(t *testing.T) {
 				_, err := e.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{})
 				done <- err
 			}()
-			e.waitFor("the archive", func() bool { return e.objects(".tar.zst") == 1 })
+			e.waitFor("the archive", func() bool { return e.chunks() == 1 })
 			e.advance(25 * time.Hour)
 		})
 		// Collecting waits for a write that is on its way.

@@ -2,9 +2,8 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,45 +12,38 @@ import (
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
 )
 
-// restore replaces the workspace. Nothing is touched until the archive is
-// known to be the announced one; a failure after that leaves the workspace
-// incomplete, and the coordinator discards the sandbox.
+// restore replaces the workspace. The layers are extracted while they are
+// downloaded, so a failure leaves the workspace incomplete, and the coordinator
+// discards the sandbox.
 func (a *Agent) restore(ctx context.Context, req agentapi.RestoreRequest) error {
-	sum, err := hex.DecodeString(req.SHA256)
-	if err != nil || len(sum) != sha256.Size {
-		return badRequest("sha256 is malformed")
+	if !agentapi.ValidID(req.OpID) {
+		return badRequest("op_id is missing or malformed")
 	}
-	if req.Bytes <= 0 || req.MaxBytes <= 0 || req.MaxFiles <= 0 {
-		return badRequest("bytes, max_bytes and max_files must be positive")
+	if len(req.Layers) == 0 || req.MaxBytes <= 0 || req.MaxFiles <= 0 {
+		return badRequest("there must be layers, and max_bytes and max_files must be positive")
 	}
-	if err = a.beginRestore(); err != nil {
+	if err := a.beginRestore(); err != nil {
 		return err
 	}
 	defer a.end()
-
-	file, err := os.CreateTemp(a.config.ArchiveDir, "hk-restore-*.tar.zst")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = file.Close()
-		removeFile(file.Name())
-	}()
-	if err := a.download(ctx, file, req.URL, [sha256.Size]byte(sum), req.Bytes); err != nil {
-		return err
-	}
-	if _, err := file.Seek(0, 0); err != nil {
-		return err
-	}
 	if err := a.stopProcesses(ctx); err != nil {
 		return err
 	}
+	a.saved, a.prepared = snapshot{}, snapshot{}
 	if err := clearDir(a.config.WorkspaceDir); err != nil {
 		return err
 	}
-	if err := archive.Extract(ctx, file, a.config.WorkspaceDir, archive.Options{MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles}); err != nil {
+	layers := make([]io.Reader, len(req.Layers))
+	for i, layer := range req.Layers {
+		r := &layerReader{ctx: ctx, agent: a, chunks: layer.Chunks}
+		defer r.close()
+		layers[i] = r
+	}
+	index, err := archive.ExtractLayers(ctx, layers, a.config.WorkspaceDir, archive.Options{MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles})
+	if err != nil {
 		return archiveError(err)
 	}
+	a.saved = snapshot{req.OpID, index}
 	return nil
 }
 

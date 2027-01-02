@@ -1,18 +1,17 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 
-	"github.com/illumination-k/hakoniwa/archive"
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
 )
 
@@ -27,13 +26,8 @@ func newStorageClient() *http.Client {
 	}
 }
 
-func (a *Agent) upload(ctx context.Context, archived *archive.File, upload agentapi.UploadRequest) error {
-	file, err := os.Open(archived.Path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	req, err := newStorageRequest(ctx, http.MethodPut, upload.URL, file)
+func (a *Agent) upload(ctx context.Context, part *io.SectionReader, upload agentapi.Upload) error {
+	req, err := newStorageRequest(ctx, http.MethodPut, upload.URL, part)
 	if err != nil {
 		return err
 	}
@@ -41,7 +35,7 @@ func (a *Agent) upload(ctx context.Context, archived *archive.File, upload agent
 		req.Header = upload.Headers.Clone()
 	}
 	// net/http takes the length from here and ignores the header.
-	req.ContentLength = archived.Size
+	req.ContentLength = part.Size()
 	resp, err := a.doStorage(req)
 	if err != nil {
 		return err
@@ -49,31 +43,74 @@ func (a *Agent) upload(ctx context.Context, archived *archive.File, upload agent
 	return resp.Body.Close()
 }
 
-// download writes the object to file and checks that it is the expected one.
-func (a *Agent) download(ctx context.Context, file io.Writer, rawURL string, sum [sha256.Size]byte, size int64) error {
-	req, err := newStorageRequest(ctx, http.MethodGet, rawURL, http.NoBody)
+// layerReader downloads a layer, one chunk after the other. It only comes to an
+// end if all of them are as announced.
+type layerReader struct {
+	ctx    context.Context //nolint:containedctx // for the duration of one restore
+	agent  *Agent
+	chunks []agentapi.Download // the first one is that of body, if that is set
+
+	body io.ReadCloser
+	hash hash.Hash
+	read int64
+}
+
+func (l *layerReader) Read(p []byte) (int, error) {
+	for {
+		if len(l.chunks) == 0 {
+			return 0, io.EOF
+		}
+		if l.body == nil {
+			if err := l.open(l.chunks[0]); err != nil {
+				return 0, err
+			}
+		}
+		n, err := l.body.Read(p)
+		l.hash.Write(p[:n])
+		l.read += int64(n)
+		if errors.Is(err, io.EOF) || l.read > l.chunks[0].Bytes {
+			err = l.next()
+		} else if err != nil {
+			err = storageError(fmt.Errorf("download: %w", err))
+		}
+		if n > 0 || err != nil {
+			return n, err
+		}
+	}
+}
+
+func (l *layerReader) open(chunk agentapi.Download) error {
+	req, err := newStorageRequest(l.ctx, http.MethodGet, chunk.URL, http.NoBody)
 	if err != nil {
 		return err
 	}
-	resp, err := a.doStorage(req)
+	resp, err := l.agent.doStorage(req) //nolint:bodyclose // closed by close
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.ContentLength >= 0 && resp.ContentLength != size {
-		return corrupt(fmt.Sprintf("archive has %d bytes, want %d", resp.ContentLength, size))
-	}
-	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(resp.Body, size+1))
-	switch {
-	case err != nil:
-		return storageError(fmt.Errorf("download: %w", err))
-	case n != size:
-		return corrupt(fmt.Sprintf("archive does not have the expected %d bytes", size))
-	case !bytes.Equal(hash.Sum(nil), sum[:]):
-		return corrupt("archive does not match its SHA-256")
-	}
+	l.body, l.hash, l.read = resp.Body, sha256.New(), 0
 	return nil
+}
+
+// next checks the chunk that was read to its end.
+func (l *layerReader) next() error {
+	l.close()
+	chunk := l.chunks[0]
+	if l.read != chunk.Bytes {
+		return corrupt(fmt.Sprintf("chunk has %d bytes, want %d", l.read, chunk.Bytes))
+	}
+	if hex.EncodeToString(l.hash.Sum(nil)) != chunk.SHA256 {
+		return corrupt("chunk does not match its SHA-256")
+	}
+	l.chunks = l.chunks[1:]
+	return nil
+}
+
+func (l *layerReader) close() {
+	if l.body != nil {
+		_ = l.body.Close()
+		l.body = nil
+	}
 }
 
 // newStorageRequest and doStorage keep presigned URLs, which are credentials,

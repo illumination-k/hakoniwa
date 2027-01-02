@@ -319,14 +319,13 @@ func (s *session) startSandbox(ctx context.Context, now contents, gen int64) (*S
 	if err != nil {
 		return nil, err
 	}
-	url, err := config.Objects.PresignGet(ctx, s.archiveKey(manifest), config.Limits.RestoreTimeout+presignMargin)
+	layers, err := s.presignLayers(ctx, manifest)
 	if err != nil {
-		return nil, fmt.Errorf("hakoniwa: presign download: %w", err)
+		return nil, err
 	}
 	err = agent.Restore(ctx, agentapi.RestoreRequest{
-		URL:      url,
-		SHA256:   manifest.Archive.SHA256,
-		Bytes:    manifest.Archive.Bytes,
+		OpID:     manifest.OpID,
+		Layers:   layers,
 		MaxBytes: config.Limits.WorkspaceBytes,
 		MaxFiles: config.Limits.WorkspaceFiles,
 	})
@@ -336,6 +335,26 @@ func (s *session) startSandbox(ctx context.Context, now contents, gen int64) (*S
 	return ref, nil
 }
 
-func (s *session) archiveKey(m *Manifest) string {
-	return SessionPrefix(s.name.namespace, s.name.id) + m.Archive.Path
+func (s *session) presignLayers(ctx context.Context, m *Manifest) ([]agentapi.DownloadLayer, error) {
+	config := &s.m.config
+	layers := make([]agentapi.DownloadLayer, len(m.Layers))
+	for i, layer := range m.Layers {
+		for _, chunk := range layer.Chunks {
+			url, err := config.Objects.PresignGet(ctx, s.objectKey(chunk.Path), config.Limits.RestoreTimeout+presignMargin)
+			if err != nil {
+				return nil, fmt.Errorf("hakoniwa: presign download: %w", err)
+			}
+			layers[i].Chunks = append(layers[i].Chunks, agentapi.Download{
+				URL:    url,
+				SHA256: chunk.SHA256,
+				Bytes:  chunk.Bytes,
+			})
+		}
+	}
+	return layers, nil
+}
+
+// objectKey takes a path relative to SessionPrefix.
+func (s *session) objectKey(path string) string {
+	return SessionPrefix(s.name.namespace, s.name.id) + path
 }
