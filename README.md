@@ -111,27 +111,27 @@ L2 が成果を /shared/session に置く
 
 Go ライブラリの `hakoniwa.Manager` が全操作を提供します。`hakoniwa serve` は同じ操作をそのまま REST で公開します。
 
-| `hakoniwa.Manager` | REST (`hakoniwa serve`)               | 概要                                                     |
-| ------------------ | ------------------------------------- | -------------------------------------------------------- |
-| `Ensure`           | `PUT /v1/sessions/{id}`               | セッションを作成、または最新世代から再開する             |
-| `Get`              | `GET /v1/sessions/{id}`               | セッションの状態を取得する                               |
-| `List`             | `GET /v1/sessions`                    | セッション一覧を取得する                                 |
-| `Exec`             | `POST /v1/sessions/{id}/exec`         | コマンドを実行する（停止中のセッションは起こさない）     |
-| `GetExec`          | `GET /v1/sessions/{id}/execs/{exec}`  | 実行結果を取得する                                       |
-| `Checkpoint`       | `POST /v1/sessions/{id}/checkpoints`  | `/workspace` を新しい世代として保存する                  |
-| `ListGenerations`  | `GET /v1/sessions/{id}/generations`   | コミット済み世代の一覧を取得する                         |
-| `Restore`          | `POST /v1/sessions/{id}/restore`      | 指定世代から新しい sandbox を起動して復帰する            |
-| `Destroy`          | `DELETE /v1/sessions/{id}`            | セッションを終了し、保持期間後にデータを削除する         |
+| `hakoniwa.Manager` | REST (`hakoniwa serve`)              | 概要                                                 |
+| ------------------ | ------------------------------------ | ---------------------------------------------------- |
+| `Ensure`           | `PUT /v1/sessions/{id}`              | セッションを作成、または最新世代から再開する         |
+| `Get`              | `GET /v1/sessions/{id}`              | セッションの状態を取得する                           |
+| `List`             | `GET /v1/sessions`                   | セッション一覧を取得する                             |
+| `Exec`             | `POST /v1/sessions/{id}/exec`        | コマンドを実行する（停止中のセッションは起こさない） |
+| `GetExec`          | `GET /v1/sessions/{id}/execs/{exec}` | 実行結果を取得する                                   |
+| `Checkpoint`       | `POST /v1/sessions/{id}/checkpoints` | `/workspace` を新しい世代として保存する              |
+| `ListGenerations`  | `GET /v1/sessions/{id}/generations`  | コミット済み世代の一覧を取得する                     |
+| `Restore`          | `POST /v1/sessions/{id}/restore`     | 指定世代から新しい sandbox を起動して復帰する        |
+| `Destroy`          | `DELETE /v1/sessions/{id}`           | セッションを終了し、保持期間後にデータを削除する     |
 
 ## 差し替え点（3 interface）
 
 環境ごとの差分は 3 つの interface だけに閉じ込めています。それ以外（checkpoint 手順、世代の意味論、Pod 内エージェント `hk-agent`）はコアに固定しています。
 
-| Interface     | 役割                         | 既定実装                                          |
-| ------------- | ---------------------------- | ------------------------------------------------- |
-| `StateStore`  | セッション状態と世代メタデータ | `statestore/objstate`（オブジェクトストレージ・DB なし） |
-| `ObjectStore` | 世代アーカイブの実体         | `objectstore/s3`（S3 互換オブジェクトストレージ） |
-| `Runtime`     | sandbox の実体とエージェント接続 | `runtime/kube`（Kubernetes の素の Pod）           |
+| Interface     | 役割                             | 既定実装                                                 |
+| ------------- | -------------------------------- | -------------------------------------------------------- |
+| `StateStore`  | セッション状態と世代メタデータ   | `statestore/objstate`（オブジェクトストレージ・DB なし） |
+| `ObjectStore` | 世代アーカイブの実体             | `objectstore/s3`（S3 互換オブジェクトストレージ）        |
+| `Runtime`     | sandbox の実体とエージェント接続 | `runtime/kube`（Kubernetes の素の Pod）                  |
 
 ## 使い方・開発
 
