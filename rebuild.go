@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -56,18 +58,33 @@ func (m *Manager) reconcile(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("hakoniwa: list sandboxes: %w", err)
 	}
-	running := map[string]bool{}
 	byKey := map[string][]*SandboxRef{}
 	for _, ref := range all {
 		byKey[ref.SessionKey] = append(byKey[ref.SessionKey], ref)
-		if !ref.Stopped {
-			running[ref.UID] = true
-		}
 	}
 	if err := m.findNames(ctx, byKey, names); err != nil {
 		return err
 	}
+	recordLost(ctx, expected, all)
+	strays, orphans := m.findAllStrays(ctx, names, byKey)
+	due := m.dueOrphans(orphans)
+	if len(orphans) >= orphanAlarm && 2*len(orphans) > len(all) {
+		slog.Error("most sandboxes have no state record: nothing is deleted, as the state store may be the wrong one",
+			"orphans", len(orphans), "sandboxes", len(all))
+		return nil
+	}
+	m.deleteStrays(ctx, append(strays, due...))
+	return nil
+}
 
+// recordLost suspends the sessions whose expected sandbox is not running.
+func recordLost(ctx context.Context, expected map[*session]*SandboxRef, all []*SandboxRef) {
+	running := map[string]bool{}
+	for _, ref := range all {
+		if !ref.Stopped {
+			running[ref.UID] = true
+		}
+	}
 	lost := make([]*session, 0, len(expected))
 	for s, ref := range expected {
 		if !running[ref.UID] {
@@ -79,14 +96,13 @@ func (m *Manager) reconcile(ctx context.Context) error {
 			slog.Warn("record lost sandbox", "session_key", s.key, "error", err)
 		}
 	})
+}
 
-	keys := make([]string, 0, len(byKey))
-	for key := range byKey {
-		keys = append(keys, key)
-	}
+// findAllStrays is findStrays for all session keys. Those it fails for are
+// left out.
+func (m *Manager) findAllStrays(ctx context.Context, names map[string]sessionName, byKey map[string][]*SandboxRef) (strays, orphans []*SandboxRef) {
 	var mu sync.Mutex
-	var strays, orphans []*SandboxRef
-	forEach(keys, func(key string) {
+	forEach(slices.Collect(maps.Keys(byKey)), func(key string) {
 		found, orphaned, err := m.findStrays(ctx, names, key, byKey[key])
 		if err != nil {
 			slog.Warn("match sandboxes with their session", "session_key", key, "error", err)
@@ -99,13 +115,11 @@ func (m *Manager) reconcile(ctx context.Context) error {
 			strays = append(strays, found...)
 		}
 	})
-	due := m.dueOrphans(orphans)
-	if len(orphans) >= orphanAlarm && 2*len(orphans) > len(all) {
-		slog.Error("most sandboxes have no state record: nothing is deleted, as the state store may be the wrong one",
-			"orphans", len(orphans), "sandboxes", len(all))
-		return nil
-	}
-	forEach(append(strays, due...), func(ref *SandboxRef) {
+	return strays, orphans
+}
+
+func (m *Manager) deleteStrays(ctx context.Context, strays []*SandboxRef) {
+	forEach(strays, func(ref *SandboxRef) {
 		if m.fenced() != nil {
 			return // it may belong to the other writer
 		}
@@ -114,7 +128,6 @@ func (m *Manager) reconcile(ctx context.Context) error {
 			slog.Warn("delete stray sandbox", "session_key", ref.SessionKey, "epoch", ref.Epoch, "error", err)
 		}
 	})
-	return nil
 }
 
 // dueOrphans returns the orphans that were first seen long enough ago, and
