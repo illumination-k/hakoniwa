@@ -73,7 +73,7 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
 ---
 # The provisioner refuses to work if any of these ports is missing, although NFS
-# 4.1 only needs the first.
+# 4 only needs the first.
 apiVersion: v1
 kind: Service
 metadata:
@@ -165,4 +165,7 @@ metadata:
   name: hakoniwa-e2e-nfs
 provisioner: hakoniwa.io/e2e-nfs
 mountOptions:
-  - vers=4.1
+  # Not 4.1: clients since Linux 7.0 then ask for directory delegations, which this
+  # old NFS-Ganesha does not know. Pods fail with "remote I/O error" and only start
+  # after several attempts.
+  - vers=4.0
