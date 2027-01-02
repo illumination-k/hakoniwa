@@ -1,0 +1,69 @@
+name: E2E Kata Containers
+
+# The e2e with sandboxes in VMs. GitHub does not officially support nested
+# virtualization on its runners, so this is not a gate for changes of the code.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/e2e_kata.yml"
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
+
+jobs:
+  e2e-kata:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          install_args: go
+        env:
+          # Avoid GitHub API rate limits for aqua-backed tools
+          GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Load the kernel modules
+        run: |
+          sudo modprobe -a nfsv4 vhost_vsock vhost_net
+          ls -l /dev/kvm /dev/vhost-vsock /dev/vhost-net
+          df -h /
+
+      - name: Create kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: hakoniwa-e2e
+
+      - name: Install Kata Containers
+        env:
+          KATA_VERSION: 4.5.0
+        run: |
+          helm install kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy \
+            --version "${KATA_VERSION}" --namespace kube-system --wait --timeout 15m \
+            --set shims.disableAll=true --set shims.qemu-runtime-rs.enabled=true
+          kubectl wait --for=condition=Ready node --all --timeout=300s
+          kubectl get runtimeclasses
+          df -h /
+
+      - name: Run e2e
+        env:
+          KIND_CLUSTER_NAME: hakoniwa-e2e
+          HAKONIWA_E2E_RUNTIME_CLASS: kata-qemu-runtime-rs
+        run: test/e2e/run.sh
+
+      - name: Show cluster state
+        if: failure()
+        run: |
+          df -h /
+          kubectl get pods,jobs,events -A -o wide
+          kubectl logs -n kube-system -l app.kubernetes.io/name=kata-deploy --all-containers --tail=100
+          kubectl describe pods -n hakoniwa-sandboxes | grep -v TOKEN
+          kubectl logs -n hakoniwa-system deployment/hakoniwa-server --tail=200
+          docker exec hakoniwa-e2e-control-plane journalctl -u containerd --no-pager | grep -iE "kata|error" | tail -n 100
