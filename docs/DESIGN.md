@@ -75,6 +75,7 @@ type Runtime interface {
 ### 世代と head
 
 - checkpoint エンジンは tar+zstd フル、1世代＝1オブジェクト。世代のコミット＝マニフェストの条件付き作成（片方だけ成功する）。
+- 16 GiB までの workspace に向けて、変更分だけを保存するレイヤー方式に置き換える予定（未実装）。設計は [DESIGN-layers.md](DESIGN-layers.md)。
 - head は状態レコードの `head_base {gen, max_gen}` とマニフェスト集合から決まる（restore で head を戻しても壊れない式。詳細は v2 §3.3）。
 - epoch は「先に状態レコードへ記録してから使う」。Pod が複数残っても正は `epoch_active` の Pod だけ。
 
