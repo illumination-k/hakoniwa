@@ -189,6 +189,65 @@ URLs; it has no storage credentials. What callers should know:
   of memory, the sandbox is lost and with it everything since the last
   checkpoint.
 
+## Shared volume (experimental)
+
+With `shared_volume: on`, sandboxes have two more directories, to exchange files
+with the caller. Without it, which is the default, nothing changes.
+
+| In the sandbox    | On the volume                   | Sandboxes can  | Meant for                    |
+| ----------------- | ------------------------------- | -------------- | ---------------------------- |
+| `/shared/user`    | `user-shared`                   | read           | what the caller gives to all |
+| `/shared/session` | `sessions/<session key>/shared` | read and write | what the session hands over  |
+
+There is one ReadWriteMany volume per Hakoniwa namespace, created with
+`user_volume_storage_class` (required) and `user_volume_size` (100Gi). The caller
+mounts the same directories in a Pod of its own, the first one writable and the
+second one with `readOnly: true` on the volume mount. Hakoniwa has no part in
+that, and no API for these files. What the caller needs for its mounts is a
+contract:
+
+- **Claim**: `hk-user-<namespace>`, in the Kubernetes namespace of the sandboxes.
+  `<namespace>` is the Hakoniwa namespace.
+- **`subPath`**: `user-shared` and `sessions/<session key>/shared`.
+- **Session key**: `hex(sha256(namespace + "/" + id)[:16])`, the first 16 bytes of
+  the hash as 32 lowercase hex digits. `namespace` is the Hakoniwa namespace and
+  `id` the session ID as it is, in its original case. In Go, this is
+  `hakoniwa.SessionKey(namespace, id)`.
+
+The workspace is the same as without it. What is different in `/shared`:
+
+- **Checkpoints do not include it.** `Restore` does not roll it back, and a
+  checkpoint after changes in `/shared` only is `unchanged`. A symlink from the
+  workspace is saved as a link, without what it points to.
+- **Nothing deletes it**, not even `Destroy` with `retain_seconds=0`: how to clean
+  up is not decided yet. A session that is created again with the same ID finds
+  the old files in `/shared/session`. Delete them or the claim by hand.
+- **Writes are not atomic.** Readers can see half a file, and during a `Restore`,
+  or if its node is cut off, an old sandbox can still write. Write to another name
+  and rename it, and do not rely on another node seeing a change at once.
+- **Do not trust what is in `/shared/session`.** Symlinks there point to files of
+  whoever follows them, so do not follow them when copying (`cp -P`).
+- **All sessions of the namespace can read `/shared/user`**, so it is no place for
+  secrets of one of them.
+- **They also share the space.** There is no limit per session, and how strictly
+  `user_volume_size` is enforced is up to the storage.
+- **The volume must let user 1000 write to directories that the kubelet creates.**
+  It creates missing `subPath` directories as root of the node (`nobody` on NFS
+  with `root_squash`), with the mode of the root of the volume. So it is not
+  enough that user 1000 can write to that root, for example as its owner:
+  - If the driver supports `fsGroup`, Kubernetes takes care of it. It does so only
+    if the root of the volume does not match yet (`fsGroupChangePolicy:
+    OnRootMismatch`), as going through all files at every start of a sandbox
+    would be slow. Modes of files that are added later are not corrected.
+  - If it does not, like many ReadWriteMany drivers, either give the root of the
+    export mode 0777, or have the NFS server map everyone to user 1000
+    (`all_squash,anonuid=1000,anongid=1000`).
+
+Sessions cannot start while the claim is unusable: if it is being deleted, has lost
+its volume, belongs to another `instance_id`, is not ReadWriteMany, is a block
+volume, or has another storage class than configured. A new `user_volume_size` is
+only used for new claims.
+
 ## Limits
 
 Values marked with a setting can be changed in the server configuration; the
@@ -348,8 +407,10 @@ optional.
 `test/e2e/run.sh` deploys the server, RustFS and Azurite into a
 [kind](https://kind.sigs.k8s.io/) cluster and runs the Go tests in `test/e2e`
 (build tag `e2e`) against it: all of them on RustFS, the checkpoint part again
-on Azurite. Sandboxes use runc there, so it says nothing about Kata. CI runs it
-whenever the code, images or manifests change.
+on Azurite, and all of them again with the shared volume. That is on an NFS server
+in the cluster, so the host needs the kernel modules `nfs` and `nfsv4`. Sandboxes
+use runc there, so it says nothing about Kata. CI runs it whenever the code,
+images or manifests change.
 
 ```bash
 kind create cluster

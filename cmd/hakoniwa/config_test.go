@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,6 +58,33 @@ api_keys: {acme: aa}
 	}
 }
 
+func TestSharedVolume(t *testing.T) {
+	t.Parallel()
+	const settings = "{shared_volume: %s, user_volume_storage_class: nfs, user_volume_size: 5Gi}"
+	for _, test := range []struct {
+		file string
+		env  map[string]string
+		want bool
+	}{
+		{file: "{}"},
+		{file: fmt.Sprintf(settings, "off")},
+		{file: fmt.Sprintf(settings, "on"), want: true},
+		{file: fmt.Sprintf(settings, "off"), env: map[string]string{"HAKONIWA_SHARED_VOLUME": "true"}, want: true},
+	} {
+		c, err := load(t, test.file, test.env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k, err := c.kube("test")
+		if err != nil || k.SharedVolume != test.want {
+			t.Errorf("%s, %v: kube = %+v, %v", test.file, test.env, k, err)
+		}
+		if test.want && (k.UserVolumeStorageClass != "nfs" || k.UserVolumeSize.String() != "5Gi") {
+			t.Errorf("%s: kube = %+v", test.file, k)
+		}
+	}
+}
+
 func TestInvalidConfig(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -66,6 +94,8 @@ func TestInvalidConfig(t *testing.T) {
 		"unknown field":   {file: "s3_buckett: x"},
 		"unknown storage": {file: "storage: gcs"},
 		"negative":        {file: "max_generations: -1"},
+		"removed setting": {file: "workspace_backing: user_volume"},
+		"not a switch":    {file: "shared_volume: sometimes"},
 		"not a number":    {env: map[string]string{"HAKONIWA_MAX_GENERATIONS": "many"}},
 	} {
 		if c, err := load(t, test.file, test.env); err == nil {

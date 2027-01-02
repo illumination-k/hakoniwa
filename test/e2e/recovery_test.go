@@ -83,8 +83,9 @@ func (s *session) wantSuspended(reason string, clean bool) {
 	}
 }
 
-func TestDestroyDeletesEverything(t *testing.T) {
-	// This looks into the storage itself, with the credentials from run.sh.
+// openStore gives access to the storage itself, with the credentials from run.sh.
+func openStore(t *testing.T) *s3.Store {
+	t.Helper()
 	store, err := s3.New(t.Context(), s3.Config{
 		Bucket:       "hakoniwa",
 		Region:       "us-east-1",
@@ -92,6 +93,11 @@ func TestDestroyDeletesEverything(t *testing.T) {
 		UsePathStyle: true,
 	})
 	must(t, err)
+	return store
+}
+
+func TestDestroyDeletesEverything(t *testing.T) {
+	store := openStore(t)
 	s := newSession(t)
 	objects := func() int {
 		t.Helper()
