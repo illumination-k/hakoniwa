@@ -133,6 +133,12 @@ func (r *Runtime) ListSandboxes(context.Context) ([]*hakoniwa.SandboxRef, error)
 	return refs, nil
 }
 
+// Workspace returns the workspace directory of a sandbox. Unlike an exec, looking
+// there does not count as a possible change.
+func (r *Runtime) Workspace(ref *hakoniwa.SandboxRef) string {
+	return filepath.Join(r.dir, ref.UID, "workspace")
+}
+
 // AgentClient implements hakoniwa.Runtime.
 func (r *Runtime) AgentClient(ref *hakoniwa.SandboxRef) (*http.Client, string, error) {
 	r.mu.Lock()

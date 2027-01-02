@@ -1,0 +1,62 @@
+name: Mutation Testing
+
+# Informational only, and not a gate for pull requests: it takes long and mutrim is
+# pre-alpha. No threshold is set, so the job does not fail however low the score is,
+# only if mutrim itself cannot run.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 0"
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  mutrim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          install_args: go
+        env:
+          # Avoid GitHub API rate limits for aqua-backed tools
+          GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Cache Go modules and build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          # Not the key of CI Go, whose cache also has what its linters need.
+          key: "${{ runner.os }}-mutation-go-${{ hashFiles('go.sum') }}"
+          restore-keys: |
+            ${{ runner.os }}-mutation-go-
+            ${{ runner.os }}-go-
+
+      - name: Run mutrim
+        # Naming the shell turns on pipefail, so that tee does not hide a failure.
+        shell: bash
+        run: |
+          mkdir -p .mutrim
+          mise run verify:mutrim | tee .mutrim/summary.json
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mutrim-report
+          # .mutrim counts as hidden. It also has test binaries, which are left out.
+          include-hidden-files: true
+          path: |
+            .mutrim/summary.json
+            .mutrim/mutation-report.html
+            .mutrim/**/report.json
