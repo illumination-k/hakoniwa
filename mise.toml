@@ -117,7 +117,7 @@ run = "test/e2e/run.sh"
 # pins a commit. archive/ is another module, so it is named by its import path.
 [vars]
 mutrim = "go run github.com/illumination-k/mutrim/cmd/mutrim@v0.1.1-0.20261228030739-d0b92702947f"
-mutrim_packages = ". ./statestore/objstate github.com/illumination-k/hakoniwa/archive"
+mutrim_packages = ". ./internal/agent ./statestore/objstate github.com/illumination-k/hakoniwa/archive"
 
 # Breaks the code in the ways listed in mutrim.extra.json, each of which a test must
 # notice. The first command fails if an entry no longer applies, as its code changed;

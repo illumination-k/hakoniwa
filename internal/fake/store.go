@@ -28,7 +28,8 @@ const checksumHeader = "X-Fake-Checksum-Sha256"
 // same code as with real storage.
 type Store struct {
 	// AcceptAnyUpload makes presigned uploads skip content verification but
-	// never replace an object, like Azure Blob Storage.
+	// never replace an object, and Head not report a SHA-256, like Azure Blob
+	// Storage.
 	AcceptAnyUpload bool
 
 	server *httptest.Server
@@ -96,8 +97,12 @@ func (s *Store) Head(_ context.Context, key string) (*hakoniwa.ObjectInfo, error
 	if !ok {
 		return nil, fmt.Errorf("head %s: %w", key, hakoniwa.ErrNotFound)
 	}
-	sum := sha256.Sum256(o.body)
-	return &hakoniwa.ObjectInfo{Key: key, Size: int64(len(o.body)), SHA256: sum[:], LastModified: o.modified}, nil
+	info := &hakoniwa.ObjectInfo{Key: key, Size: int64(len(o.body)), LastModified: o.modified}
+	if !s.AcceptAnyUpload {
+		sum := sha256.Sum256(o.body)
+		info.SHA256 = sum[:]
+	}
+	return info, nil
 }
 
 // List implements hakoniwa.ObjectStore and objstate.Bucket.

@@ -41,6 +41,7 @@ func TestSuiteDetectsBrokenStores(t *testing.T) {
 				return s
 			},
 			[]string{
+				"presign/head_reports_verified_sha256",
 				"presign/put_rejects_tampered_content",
 				"presign/put_rejects_tampered_content_and_checksum",
 				"presign/put_rejects_missing_checksum",

@@ -1,7 +1,6 @@
 package hakoniwa
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -29,8 +28,9 @@ type CheckpointResult struct {
 	Evicted []int64
 }
 
-// Checkpoint saves the workspace as a new generation, unless it is the same as
-// the head. Generation 0 is the empty workspace.
+// Checkpoint saves the workspace as a new generation, unless nothing was written
+// since the head. It only stores what changed. Generation 0 is the empty
+// workspace.
 func (m *Manager) Checkpoint(ctx context.Context, namespace, id string, req CheckpointRequest) (*CheckpointResult, error) {
 	kind, label := KindAuto, (*string)(nil)
 	if req.Label != "" {
@@ -92,13 +92,24 @@ func (s *session) saveWorkspace(ctx context.Context, opID string, kind Generatio
 	if err != nil {
 		return nil, err
 	}
-	prepared, err := agent.PrepareCheckpoint(ctx, agentapi.PrepareRequest{
+	var base []Layer
+	request := agentapi.PrepareRequest{
 		OpID:     opID,
 		MaxBytes: config.Limits.WorkspaceBytes,
 		MaxFiles: config.Limits.WorkspaceFiles,
-	})
+	}
+	if m := now.manifest(head); m != nil {
+		base, request.HeadOpID = m.Layers, m.OpID
+	}
+	prepared, err := agent.PrepareCheckpoint(ctx, request)
 	if err != nil {
 		return nil, agentError(err)
+	}
+	if prepared.Unchanged {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.dirty = false
+		return unchanged, nil
 	}
 	finish := func() {
 		// The agent would also drop the archive when the next operation starts.
@@ -106,18 +117,6 @@ func (s *session) saveWorkspace(ctx context.Context, opID string, kind Generatio
 			slog.Warn("discard local archive", "session_key", s.key, "error", finishErr)
 		}
 	}
-	same := head == 0 && prepared.Empty
-	if m := now.manifest(head); m != nil {
-		same = m.Archive.SHA256 == prepared.SHA256 && m.Archive.Bytes == prepared.Bytes
-	}
-	if same {
-		finish()
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.dirty = false
-		return unchanged, nil
-	}
-	archive := ArchiveInfo{Path: ArchivePath(gen, opID), SHA256: prepared.SHA256, Bytes: prepared.Bytes}
 	manifest := &Manifest{
 		Format:      ManifestFormat,
 		Namespace:   s.name.namespace,
@@ -129,22 +128,25 @@ func (s *session) saveWorkspace(ctx context.Context, opID string, kind Generatio
 		OpID:        opID,
 		Kind:        kind,
 		Label:       label,
-		Archive:     archive,
 		Content:     ManifestContent(prepared.Content),
 		CreatedAt:   s.m.config.Now().UTC(),
 	}
 	// The agent is not trusted. What it says must not reach the commit, which
 	// would be repeated for good.
-	if err = manifest.Validate(); err != nil {
+	added, err := manifest.stack(base, prepared)
+	if err == nil {
+		err = manifest.Validate()
+	}
+	if err != nil {
 		finish()
 		return nil, fmt.Errorf("hakoniwa: agent described its archive wrongly: %w", err)
 	}
-	err = s.upload(ctx, agent, opID, archive)
+	err = s.upload(ctx, agent, opID, added)
 	finish()
 	if err != nil {
 		return nil, err
 	}
-	if err = s.verifyUpload(ctx, archive); err != nil {
+	if err = s.verifyUpload(ctx, added); err != nil {
 		return nil, err
 	}
 	// This is the commit. It also moves the head, which follows from the
@@ -166,40 +168,61 @@ func (s *session) saveWorkspace(ctx context.Context, opID string, kind Generatio
 	return &CheckpointResult{Gen: gen}, nil
 }
 
-// upload makes the agent upload its archive. What the agent says about it is
-// not trusted, but all it can do with the request is store that very content.
-func (s *session) upload(ctx context.Context, agent *agentapi.Client, opID string, archive ArchiveInfo) error {
+// stack sets the layers: those of base that the agent keeps, with the new one on
+// top, which it returns.
+func (m *Manifest) stack(base []Layer, prepared *agentapi.PrepareResponse) (added Layer, err error) {
+	if prepared.Keep < 0 || prepared.Keep > len(base) {
+		return Layer{}, fmt.Errorf("it keeps %d of %d layers", prepared.Keep, len(base))
+	}
+	if len(prepared.Chunks) > maxChunks {
+		return Layer{}, fmt.Errorf("there are %d chunks", len(prepared.Chunks))
+	}
+	for i, chunk := range prepared.Chunks {
+		added.Chunks = append(added.Chunks, Chunk{Path: ChunkPath(m.Gen, m.OpID, i), SHA256: chunk.SHA256, Bytes: chunk.Bytes})
+	}
+	m.Layers = append(slices.Clone(base[:prepared.Keep]), added)
+	return added, nil
+}
+
+// upload makes the agent upload a layer. What the agent says about it is not
+// trusted, but all it can do with the requests is store that very content.
+func (s *session) upload(ctx context.Context, agent *agentapi.Client, opID string, layer Layer) error {
 	config := &s.m.config
-	sum, err := hex.DecodeString(archive.SHA256)
-	if err != nil {
-		return fmt.Errorf("hakoniwa: decode SHA-256: %w", err)
+	left := config.Limits.GenerationBytes
+	uploads := make([]agentapi.Upload, 0, len(layer.Chunks))
+	for _, chunk := range layer.Chunks {
+		if left -= chunk.Bytes; left < 0 {
+			return fmt.Errorf("%w: the changes have more than %d bytes", ErrQuotaExceeded, config.Limits.GenerationBytes)
+		}
+		sum, err := hex.DecodeString(chunk.SHA256)
+		if err != nil {
+			return fmt.Errorf("hakoniwa: decode SHA-256: %w", err)
+		}
+		presigned, err := config.Objects.PresignPut(ctx, s.objectKey(chunk.Path), sum, chunk.Bytes, config.Limits.CheckpointTimeout+presignMargin)
+		if err != nil {
+			return fmt.Errorf("hakoniwa: presign upload: %w", err)
+		}
+		uploads = append(uploads, agentapi.Upload{URL: presigned.URL, Headers: presigned.SignedHeaders})
 	}
-	if archive.Bytes > config.Limits.GenerationBytes {
-		return fmt.Errorf("%w: archive has %d bytes", ErrQuotaExceeded, archive.Bytes)
-	}
-	key := SessionPrefix(s.name.namespace, s.name.id) + archive.Path
-	presigned, err := config.Objects.PresignPut(ctx, key, sum, archive.Bytes, config.Limits.CheckpointTimeout+presignMargin)
-	if err != nil {
-		return fmt.Errorf("hakoniwa: presign upload: %w", err)
-	}
-	err = agent.CommitUpload(ctx, opID, agentapi.UploadRequest{URL: presigned.URL, Headers: presigned.SignedHeaders})
-	if err != nil {
+	if err := agent.CommitUpload(ctx, opID, agentapi.UploadRequest{Chunks: uploads}); err != nil {
 		return agentError(err)
 	}
 	return nil
 }
 
-func (s *session) verifyUpload(ctx context.Context, archive ArchiveInfo) error {
-	info, err := s.m.config.Objects.Head(ctx, SessionPrefix(s.name.namespace, s.name.id)+archive.Path)
-	if err != nil {
-		return fmt.Errorf("hakoniwa: verify upload: %w", err)
-	}
-	if info.Size != archive.Bytes {
-		return fmt.Errorf("hakoniwa: verify upload: stored %d bytes instead of %d", info.Size, archive.Bytes)
-	}
-	// Not every store has a checksum to compare with.
-	if sum, err := hex.DecodeString(archive.SHA256); err != nil || info.SHA256 != nil && !bytes.Equal(info.SHA256, sum) {
-		return errors.New("hakoniwa: verify upload: stored content has a different SHA-256")
+func (s *session) verifyUpload(ctx context.Context, layer Layer) error {
+	for _, chunk := range layer.Chunks {
+		info, err := s.m.config.Objects.Head(ctx, s.objectKey(chunk.Path))
+		if err != nil {
+			return fmt.Errorf("hakoniwa: verify upload: %w", err)
+		}
+		if info.Size != chunk.Bytes {
+			return fmt.Errorf("hakoniwa: verify upload: stored %d bytes instead of %d", info.Size, chunk.Bytes)
+		}
+		// Not every store has a checksum to compare with.
+		if info.SHA256 != nil && hex.EncodeToString(info.SHA256) != chunk.SHA256 {
+			return errors.New("hakoniwa: verify upload: stored content has a different SHA-256")
+		}
 	}
 	return nil
 }
@@ -224,8 +247,13 @@ func (s *session) evictable(keep int64) []*Manifest {
 	now := s.snapshot()
 	limits := s.m.config.Limits
 	count, size := len(now.manifests), int64(0)
+	users := map[string]int{} // how many generations have the chunk of that path
 	for _, m := range now.manifests {
-		size += m.Archive.Bytes
+		for chunk := range m.chunks() {
+			if users[chunk.Path]++; users[chunk.Path] == 1 {
+				size += chunk.Bytes
+			}
+		}
 	}
 	order := []GenerationKind{KindAuto, KindPreRestore, KindManual}
 	candidates := slices.Clone(now.manifests)
@@ -242,13 +270,19 @@ func (s *session) evictable(keep int64) []*Manifest {
 		}
 		victims = append(victims, m)
 		count--
-		size -= m.Archive.Bytes
+		for chunk := range m.chunks() {
+			if users[chunk.Path]--; users[chunk.Path] == 0 {
+				size -= chunk.Bytes
+			}
+		}
 	}
 	return victims
 }
 
 // deleteGeneration deletes the manifest first, so that there is never a
-// generation without its archive.
+// generation without its chunks. Those that other generations have stay. That
+// cannot change meanwhile: a new generation only takes over chunks of the head,
+// which is never deleted.
 func (s *session) deleteGeneration(ctx context.Context, m *Manifest) error {
 	if err := s.m.fenced(); err != nil {
 		return err
@@ -259,10 +293,16 @@ func (s *session) deleteGeneration(ctx context.Context, m *Manifest) error {
 	s.mu.Lock()
 	s.manifests = slices.DeleteFunc(slices.Clone(s.manifests), func(other *Manifest) bool { return other.Gen == m.Gen })
 	s.mu.Unlock()
-	if err := s.m.config.Objects.Delete(ctx, s.archiveKey(m)); err != nil {
-		// The generation is gone all the same. An archive without a manifest
-		// is garbage that the sweeper collects.
-		slog.Warn("delete archive", "session_key", s.key, "gen", m.Gen, "error", err)
+	remaining := s.snapshot()
+	for chunk := range m.chunks() {
+		if remaining.uses(chunk.Path) {
+			continue
+		}
+		if err := s.m.config.Objects.Delete(ctx, s.objectKey(chunk.Path)); err != nil {
+			// The generation is gone all the same. A chunk without a manifest is
+			// garbage that the sweeper collects.
+			slog.Warn("delete chunk", "session_key", s.key, "gen", m.Gen, "error", err)
+		}
 	}
 	return nil
 }

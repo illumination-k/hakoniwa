@@ -20,6 +20,7 @@ AI エージェントに「区切られた小さな世界」を渡すための�
 - **Stateless turn**: `Exec` をまたいでプロセスを生存させない。これが checkpoint の静止前提になる。
 - `Destroy` 済みの ID に暗黙で再接続しない。
 - 世代は「完成しているか、存在しないか」の二択。コミットはマニフェストの条件付き作成で行う。
+- 世代には変更分だけを保存し、残りは前の世代と共有する。共有しているデータが壊れると、それを使う世代はすべて復元できない。
 - 秘密に見えるファイル（`.env`、鍵ファイルなど）は checkpoint に含めない。
 
 ## 3層モデル（L1 / L2 / L3）
@@ -118,7 +119,7 @@ Go ライブラリの `hakoniwa.Manager` が全操作を提供します。`hakon
 | `List`             | `GET /v1/sessions`                   | セッション一覧を取得する                             |
 | `Exec`             | `POST /v1/sessions/{id}/exec`        | コマンドを実行する（停止中のセッションは起こさない） |
 | `GetExec`          | `GET /v1/sessions/{id}/execs/{exec}` | 実行結果を取得する                                   |
-| `Checkpoint`       | `POST /v1/sessions/{id}/checkpoints` | `/workspace` を新しい世代として保存する              |
+| `Checkpoint`       | `POST /v1/sessions/{id}/checkpoints` | `/workspace` の変更分を新しい世代として保存する      |
 | `ListGenerations`  | `GET /v1/sessions/{id}/generations`  | コミット済み世代の一覧を取得する                     |
 | `Restore`          | `POST /v1/sessions/{id}/restore`     | 指定世代から新しい sandbox を起動して復帰する        |
 | `Destroy`          | `DELETE /v1/sessions/{id}`           | セッションを終了し、保持期間後にデータを削除する     |
@@ -130,7 +131,7 @@ Go ライブラリの `hakoniwa.Manager` が全操作を提供します。`hakon
 | Interface     | 役割                             | 既定実装                                                 |
 | ------------- | -------------------------------- | -------------------------------------------------------- |
 | `StateStore`  | セッション状態と世代メタデータ   | `statestore/objstate`（オブジェクトストレージ・DB なし） |
-| `ObjectStore` | 世代アーカイブの実体             | `objectstore/s3`（S3 互換オブジェクトストレージ）        |
+| `ObjectStore` | 世代の中身（変更分のアーカイブ） | `objectstore/s3`（S3 互換オブジェクトストレージ）        |
 | `Runtime`     | sandbox の実体とエージェント接続 | `runtime/kube`（Kubernetes の素の Pod）                  |
 
 自前で実装する場合は次を使います。
@@ -152,6 +153,7 @@ mise run ci
 詳細な設計とアーカイブ仕様は以下を参照してください。
 
 - 設計ドキュメント: [docs/DESIGN.md](docs/DESIGN.md)
+- 変更分だけを保存する仕組み: [docs/DESIGN-layers.md](docs/DESIGN-layers.md)
 - アーカイブモジュール: [archive/README.md](archive/README.md)
 
 ## License

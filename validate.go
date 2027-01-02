@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
@@ -34,16 +35,34 @@ func (m *Manifest) Validate() error {
 		return fmt.Errorf("epoch %d is out of range", m.Epoch)
 	case m.Kind != KindAuto && m.Kind != KindPreRestore && m.Kind != KindManual:
 		return fmt.Errorf("unknown kind %q", m.Kind)
-	case !fs.ValidPath(m.Archive.Path) || m.Archive.Path == ".":
-		return fmt.Errorf("malformed archive path %q", m.Archive.Path)
-	case !sha256Pattern.MatchString(m.Archive.SHA256):
-		return fmt.Errorf("malformed archive SHA-256 %q", m.Archive.SHA256)
-	case m.Archive.Bytes < 1:
-		return fmt.Errorf("archive has %d bytes", m.Archive.Bytes)
 	case m.Content.FileCount < 0:
 		return fmt.Errorf("file_count %d is negative", m.Content.FileCount)
 	case m.CreatedAt.IsZero():
 		return errors.New("created_at is missing")
+	}
+	return m.validateLayers()
+}
+
+func (m *Manifest) validateLayers() error {
+	if len(m.Layers) == 0 {
+		return errors.New("there are no layers")
+	}
+	if slices.ContainsFunc(m.Layers, func(layer Layer) bool { return len(layer.Chunks) == 0 }) {
+		return errors.New("a layer has no chunks")
+	}
+	paths := map[string]bool{}
+	for chunk := range m.chunks() {
+		switch {
+		case !fs.ValidPath(chunk.Path) || chunk.Path == ".":
+			return fmt.Errorf("malformed chunk path %q", chunk.Path)
+		case paths[chunk.Path]:
+			return fmt.Errorf("chunk %q is there twice", chunk.Path)
+		case !sha256Pattern.MatchString(chunk.SHA256):
+			return fmt.Errorf("malformed chunk SHA-256 %q", chunk.SHA256)
+		case chunk.Bytes < 1:
+			return fmt.Errorf("chunk %q has %d bytes", chunk.Path, chunk.Bytes)
+		}
+		paths[chunk.Path] = true
 	}
 	return nil
 }

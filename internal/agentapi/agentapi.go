@@ -138,24 +138,39 @@ type Status struct {
 	Checkpointing bool `json:"checkpointing"`
 }
 
-// PrepareRequest stops leftover processes and archives the workspace. The
-// archive is kept until the operation is finished or another operation starts.
+// PrepareRequest stops leftover processes and archives what changed in the
+// workspace. The archive is kept until the operation is finished or another
+// operation starts.
 type PrepareRequest struct {
 	OpID string `json:"op_id"`
-	// MaxBytes limits the uncompressed archive.
+	// HeadOpID is the operation that made the generation to compare with, or
+	// empty for the empty workspace. If the agent does not know how the workspace
+	// looked then, it archives everything.
+	HeadOpID string `json:"head_op_id,omitempty"`
+	// MaxBytes limits the uncompressed archive and the size of all files.
 	MaxBytes int64 `json:"max_bytes"`
-	// MaxFiles limits all entries, including directories.
+	// MaxFiles limits all entries of the workspace, including directories.
 	MaxFiles int64 `json:"max_files"`
 }
 
-// PrepareResponse identifies the archive that is ready to be uploaded.
+// PrepareResponse describes the layer that is ready to be uploaded.
 type PrepareResponse struct {
-	// SHA256 is lowercase hex.
-	SHA256  string         `json:"sha256"`
-	Bytes   int64          `json:"bytes"`
+	// Unchanged means that there is none, as nothing changed.
+	Unchanged bool `json:"unchanged"`
+	// Keep is how many layers of the head are still needed, from the oldest on.
+	// The new one goes on top of them.
+	Keep int `json:"keep"`
+	// Chunks are the parts that the new layer is to be uploaded in.
+	Chunks []Chunk `json:"chunks"`
+	// Content is that of the workspace, not only of the new layer.
 	Content ArchiveContent `json:"content"`
-	// Empty means that the archive has no entries, not even directories.
-	Empty bool `json:"empty"`
+}
+
+// Chunk identifies a part of a layer.
+type Chunk struct {
+	// SHA256 is lowercase hex.
+	SHA256 string `json:"sha256"`
+	Bytes  int64  `json:"bytes"`
 }
 
 // ArchiveContent has the fields of hakoniwa.ManifestContent.
@@ -165,23 +180,40 @@ type ArchiveContent struct {
 	ExcludesApplied []string `json:"excludes_applied"`
 }
 
-// UploadRequest carries a hakoniwa.PresignedRequest for a prepared archive.
+// UploadRequest has an Upload for each chunk of the prepared layer, in order.
 type UploadRequest struct {
+	Chunks []Upload `json:"chunks"`
+}
+
+// Upload carries a hakoniwa.PresignedRequest.
+type Upload struct {
 	URL     string      `json:"url"`
 	Headers http.Header `json:"headers"`
 }
 
-// RestoreRequest replaces the contents of the workspace with an archive.
+// RestoreRequest replaces the contents of the workspace with a generation.
 type RestoreRequest struct {
+	// OpID is the operation that made the generation. Checkpoints refer to it with
+	// HeadOpID.
+	OpID string `json:"op_id"`
+	// Layers are all layers of the generation, oldest first.
+	Layers []DownloadLayer `json:"layers"`
+	// MaxBytes limits each uncompressed layer and the size of all files.
+	MaxBytes int64 `json:"max_bytes"`
+	// MaxFiles limits all entries of the workspace, including directories.
+	MaxFiles int64 `json:"max_files"`
+}
+
+// DownloadLayer has the chunks of a layer, in order.
+type DownloadLayer struct {
+	Chunks []Download `json:"chunks"`
+}
+
+// Download is where to get a chunk.
+type Download struct {
 	// URL is a presigned GET.
 	URL string `json:"url"`
-	// SHA256 (lowercase hex) and Bytes must match the archive.
-	SHA256 string `json:"sha256"`
-	Bytes  int64  `json:"bytes"`
-	// MaxBytes limits the uncompressed archive.
-	MaxBytes int64 `json:"max_bytes"`
-	// MaxFiles limits all entries, including directories.
-	MaxFiles int64 `json:"max_files"`
+	Chunk
 }
 
 // ErrorCode tells failures apart.

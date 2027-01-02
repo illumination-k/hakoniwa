@@ -19,8 +19,23 @@ import (
 
 func init() { proptest.SetChecks(40) }
 
-// files is a workspace: contents by name.
-type files map[string]string
+// file is the content of a file, and when it was written last. A file that is
+// written again counts as changed even if the content is the same.
+type file struct {
+	text    string
+	written int
+}
+
+// files is a workspace by name.
+type files map[string]file
+
+func (f files) texts() map[string]string {
+	texts := map[string]string{}
+	for name, file := range f {
+		texts[name] = file.text
+	}
+	return texts
+}
 
 // generation is what the model knows about a generation.
 type generation struct {
@@ -57,6 +72,8 @@ type model struct {
 	head int64
 	// files is the current workspace, if ready.
 	files files
+	// writes is how often files were written.
+	writes int
 	// dirty tells whether the Manager has to assume changes.
 	dirty bool
 	// started is when the sandbox was, and used when it was last in use.
@@ -247,23 +264,27 @@ func (m *machine) ensure(t *rapid.T) {
 	}
 }
 
-// Modification times are part of an archive, so they have to be the same for
-// the same content to count as unchanged.
-const settle = ` && touch -t 200001010000 "$1"`
+// touch makes a write out of writing nothing. That it restores the modification
+// time must not hide any change.
+const touch = ` && touch -t 200001010000 "$1"`
+
+// zeros is large enough for a layer that later ones are put on top of.
+var zeros = strings.Repeat("\x00", 3<<20)
 
 // commands are what an exec does to the file $1, given $2, and to the model.
 var commands = map[string]struct {
 	script string
-	apply  func(f files, name, text string)
+	apply  func(f map[string]string, name, text string)
 }{
-	"write":  {`printf %s "$2" > "$1"` + settle, func(f files, name, text string) { f[name] = text }},
-	"append": {`printf %s "$2" >> "$1"` + settle, func(f files, name, text string) { f[name] += text }},
-	"remove": {`rm -f "$1"`, func(f files, name, _ string) { delete(f, name) }},
-	"read":   {`cat "$1"`, func(files, string, string) {}},
+	"write":  {`printf %s "$2" > "$1"` + touch, func(f map[string]string, name, text string) { f[name] = text }},
+	"append": {`printf %s "$2" >> "$1"` + touch, func(f map[string]string, name, text string) { f[name] += text }},
+	"extend": {`truncate -s 3M "$1"` + touch, func(f map[string]string, name, _ string) { f[name] = (f[name] + zeros)[:len(zeros)] }},
+	"remove": {`rm -f "$1"`, func(f map[string]string, name, _ string) { delete(f, name) }},
+	"read":   {`tail -c 100 "$1"`, func(map[string]string, string, string) {}},
 }
 
 func (m *machine) exec(t *rapid.T) {
-	command := rapid.SampledFrom([]string{"write", "write", "append", "remove", "read"}).Draw(t, "command")
+	command := rapid.SampledFrom([]string{"write", "write", "append", "extend", "remove", "read"}).Draw(t, "command")
 	name := rapid.SampledFrom([]string{"a", "b", "c d"}).Draw(t, "name")
 	text := rapid.SampledFrom([]string{"", "x", "y\n"}).Draw(t, "text")
 	r, err := m.Exec(t.Context(), ns, id, hakoniwa.ExecRequest{
@@ -280,12 +301,19 @@ func (m *machine) exec(t *rapid.T) {
 	}
 	want := m.model.env + "\n"
 	if command == "read" {
-		want += content
+		want += content.text[max(0, len(content.text)-100):]
 	}
 	if string(r.Stdout) != want {
-		t.Fatalf("output = %q, want %q", r.Stdout, want)
+		t.Fatalf("output = %.200q, want %.200q", r.Stdout, want)
 	}
-	commands[command].apply(m.model.files, name, text)
+	texts := m.model.files.texts()
+	commands[command].apply(texts, name, text)
+	if text, ok := texts[name]; !ok {
+		delete(m.model.files, name)
+	} else if command != "read" {
+		m.model.writes++
+		m.model.files[name] = file{text, m.model.writes}
+	}
 	m.model.dirty, m.model.used = true, m.model.now
 }
 
@@ -455,8 +483,8 @@ func (m *machine) check(t *rapid.T) {
 	if len(refs) != 1 {
 		t.Fatalf("there are %d sandboxes, want 1", len(refs))
 	}
-	if got := readFiles(m.t, m.runtime.Workspace(refs[0])); !maps.Equal(got, m.model.files) {
-		t.Fatalf("workspace = %q, want %q", got, m.model.files)
+	if got := readFiles(m.t, m.runtime.Workspace(refs[0])); !maps.Equal(got, m.model.files.texts()) {
+		t.Fatalf("workspace = %.200q, want %.200q", got, m.model.files.texts())
 	}
 }
 
@@ -483,15 +511,29 @@ func (m *machine) checkGenerations(t *rapid.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("generations = %q, want %q", got, want)
 	}
-	if n := m.objects(".tar.zst"); n != len(kept) {
-		t.Fatalf("%d archives, want %d", n, len(kept))
+	// What is stored is exactly what the generations refer to.
+	used := map[string]bool{}
+	for _, g := range manifests {
+		for _, layer := range g.Layers {
+			for _, chunk := range layer.Chunks {
+				used[chunk.Path] = true
+			}
+		}
+	}
+	for path := range used {
+		if m.objects(path) != 1 {
+			t.Fatalf("%s is missing", path)
+		}
+	}
+	if n := m.chunks(); n != len(used) {
+		t.Fatalf("%d chunks, want %d", n, len(used))
 	}
 }
 
-func readFiles(t proptest.TB, dir string) files {
+func readFiles(t proptest.TB, dir string) map[string]string {
 	entries, err := os.ReadDir(dir)
 	must(t, err)
-	found := files{}
+	found := map[string]string{}
 	for _, entry := range entries {
 		content, err := os.ReadFile(filepath.Join(dir, entry.Name())) //nolint:gosec // test files
 		must(t, err)
@@ -508,6 +550,7 @@ func checkSession(t *rapid.T, limits hakoniwa.Limits, weights map[string]int) {
 		model:        model{limits: limits},
 		incarnations: map[string]bool{},
 	}
+	m.runtime.ChunkBytes = 200
 	m.model.reset()
 	do := map[string]func(*rapid.T){
 		"ensure":     m.ensure,

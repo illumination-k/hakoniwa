@@ -7,7 +7,8 @@ import (
 
 // Limits bounds what sessions may use. Zero fields take the defaults.
 type Limits struct {
-	// WorkspaceBytes limits the uncompressed size of a checkpoint (2 GiB).
+	// WorkspaceBytes limits the size of all files together, and of what a
+	// checkpoint stores of them, before compression (2 GiB).
 	WorkspaceBytes int64
 	// WorkspaceFiles limits the entries of a checkpoint: files, directories,
 	// symlinks and hard links (1,000,000). ManifestContent.FileCount does not count
@@ -18,7 +19,10 @@ type Limits struct {
 	// costs an inode on the node and memory in the agent.
 	WorkspaceFiles int64
 	// Generations (50) and GenerationBytes (20 GiB) limit what is kept per
-	// session. Older generations are deleted to stay below them.
+	// session. Older generations are deleted to stay below them. What several
+	// generations share counts once. A single one can have up to twice the size
+	// of the workspace, and a new one may share nothing with those before, so
+	// GenerationBytes should be three times WorkspaceBytes or more.
 	Generations     int
 	GenerationBytes int64
 
@@ -76,9 +80,9 @@ const (
 	suspendRetryInterval = 5 * time.Minute
 	// revisionRetention is how long superseded state records are kept.
 	revisionRetention = 24 * time.Hour
-	// archiveGrace is how old an archive without a manifest must be to count as
+	// chunkGrace is how old a chunk without a manifest must be to count as
 	// garbage. The manifest is normally written right after the upload.
-	archiveGrace = 24 * time.Hour
+	chunkGrace = 24 * time.Hour
 	// orphanGrace is how long a sandbox without a state record is left alone
 	// after it was first seen, and orphanAlarm how many of them are suspicious if
 	// they are also the majority.
@@ -98,6 +102,6 @@ const (
 	cleanupTimeout = 30 * time.Second
 	// execMargin is for stopping processes and returning the output.
 	execMargin = time.Minute
-	// destroyTimeout is enough to delete many archives.
+	// destroyTimeout is enough to delete many chunks.
 	destroyTimeout = 5 * time.Minute
 )

@@ -65,8 +65,8 @@ func (c *Client) GetExec(ctx context.Context, execID string) (*ExecResult, error
 	return &result, nil
 }
 
-// PrepareCheckpoint archives the workspace. Repeating it with the same OpID
-// returns the archive that is already there.
+// PrepareCheckpoint archives what changed in the workspace. Repeating it with the
+// same OpID returns the archive that is already there.
 func (c *Client) PrepareCheckpoint(ctx context.Context, req PrepareRequest) (*PrepareResponse, error) {
 	var resp PrepareResponse
 	if err := c.call(ctx, http.MethodPost, "/checkpoints/prepare", req, &resp); err != nil {

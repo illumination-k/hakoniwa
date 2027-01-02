@@ -330,7 +330,7 @@ func manifest(namespace string, gen int64, opID string) *hakoniwa.Manifest {
 		Epoch:       1,
 		OpID:        opID,
 		Kind:        hakoniwa.KindManual,
-		Archive:     hakoniwa.ArchiveInfo{Path: hakoniwa.ArchivePath(gen, opID), SHA256: strings.Repeat("0", 64), Bytes: 7},
+		Layers:      []hakoniwa.Layer{{Chunks: []hakoniwa.Chunk{{Path: hakoniwa.ChunkPath(gen, opID, 0), SHA256: strings.Repeat("0", 64), Bytes: 7}}}},
 		Content:     hakoniwa.ManifestContent{Roots: []string{"workspace"}, FileCount: 1, ExcludesApplied: []string{"secrets"}},
 		CreatedAt:   createdAt,
 	}
