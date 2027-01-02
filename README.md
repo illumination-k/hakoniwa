@@ -1,427 +1,153 @@
 # Hakoniwa（箱庭）
 
-A simple sandbox for AI agents. Pre-alpha: everything planned for v1 is there,
-but the API may still change, and it has not been run on Kata Containers or on
-the real Azure yet.
+AI エージェントに「区切られた小さな世界」を渡すための、シンプルな sandbox 基盤です。中核は **ephemeral な sandbox とターン境界でのファイルシステム checkpoint 世代管理** だけに絞っています。
 
-Hakoniwa does one thing: **ephemeral sandboxes with filesystem checkpoint
-generations**. At turn boundaries the workspace is saved as a generation on
-object storage, so a session can be resumed or rolled back without keeping a
-disk attached. Sessions themselves belong to the caller, who chooses their IDs
-and decides when they end.
+> Pre-alpha: 基本機能は揃っていますが、API や仕様は変更される可能性があります。
 
-It is a **Go library** first. `hakoniwa serve` is a thin server that exposes the
-same operations over REST for callers not written in Go.
+## Hakoniwa の考え
 
-What it builds on:
+- **中核は 1 つだけ**: ephemeral な sandbox の実行と、ターン境界での FS checkpoint 世代管理に徹する。
+- **セッション非所有**: セッション ID とライフサイクルは呼び出し側システムが所有する。Hakoniwa は「外部セッション ID → sandbox Pod ＋ 世代ストレージ」の対応付けと操作だけを提供する。
+- **Go ライブラリが本体**: `hakoniwa serve`（`hakoniwa-server`）は同じ操作を REST で公開する薄いラッパーであり、二重実装はしない。
+- **実行基盤と隔離の分離**: 実行基盤は Kubernetes の素の Pod、隔離は Kata Containers（RuntimeClass）。隔離レイヤーはストレージ設計と直交する。
+- **S3 互換ストレージのみ**: 保存先は S3 互換オブジェクトストレージ。DB は必須にせず、クラウド固有サービスにも依存しない。
+- **独立したアーカイブ形式**: tar+zstd によるアーカイブ処理は独立した Go モジュール [archive/](archive/README.md)（`github.com/illumination-k/hakoniwa/archive`）として切り出している。
 
-- **Execution**: plain Pods on any Kubernetes cluster.
-- **Isolation**: Kata Containers, selected by RuntimeClass. Isolation stays
-  orthogonal to the storage design.
-- **Storage**: S3-compatible object storage. No database is needed and no
-  cloud-specific service is assumed.
+### 契約の要点
 
-The archive format is a Go module of its own in [archive/](archive/README.md)
-(`github.com/illumination-k/hakoniwa/archive`), usable without the rest.
+- `Ensure` は起こす、`Exec` は起こさない。
+- 変更を失う可能性のある復帰は、明示的な `Restore` だけで行う。
+- **Stateless turn**: `Exec` をまたいでプロセスを生存させない。これが checkpoint の静止前提になる。
+- `Destroy` 済みの ID に暗黙で再接続しない。
+- 世代は「完成しているか、存在しないか」の二択。コミットはマニフェストの条件付き作成で行う。
+- 秘密に見えるファイル（`.env`、鍵ファイルなど）は checkpoint に含めない。
 
-The full design is in [docs/DESIGN.md](docs/DESIGN.md) (Japanese).
+## 3層モデル（L1 / L2 / L3）
 
-## Scope of v1
+Hakoniwa は Duet 型の 3 層モデルを前提に設計しています。**Hakoniwa 自身が担うのは主に L2** であり、L1 と L3 は呼び出し側システムとの境界として Hakoniwa が前提し、支える層です（L1 の main や L3 のマージ主体を Hakoniwa が実装するわけではありません）。
 
-What is there:
+```mermaid
+flowchart TB
+  subgraph L1["L1: ユーザー層（呼び出し側 / main・長命・単一書き手）"]
+    main["調停・成果の昇格・memory マージ適用"]
+  end
 
-- the session operations below, as a Go library and over REST;
-- checkpoints of the workspace as complete tar+zstd archives;
-- takeover of running sandboxes, and of a running exec, after a restart;
-- background work: suspending idle sandboxes, noticing lost ones, deleting
-  expired sessions, stray Pods, old state records and unused archives;
-- limits per session, and on running sandboxes per namespace;
-- one API key per namespace.
+  subgraph L2["L2: セッション層（Hakoniwa・短命・並列 1..N）"]
+    s1["Session 1（/workspace: ephemeral）"]
+    s2["Session N（/workspace: ephemeral）"]
+  end
 
-Left for v1.1 or later:
+  subgraph L3["L3: 記憶・世代層（オブジェクトストレージ・不変世代）"]
+    gen["checkpoint 世代 / memory 正本"]
+  end
 
-- directories other than the workspace in checkpoints, such as parts of a
-  separate home directory;
-- `If-None-Match: *` for `PUT /v1/sessions/{id}`, and paging of the session
-  list;
-- a limit on sandboxes in the whole cluster, and queueing instead of refusing;
-- limits on stored sessions, stored bytes and the creation rate of a namespace;
-- two API keys per namespace, for rotation without an interruption;
-- giving up sessions that stay suspended for 30 days: their data is kept until
-  they are destroyed.
-
-Not planned: memory snapshots / CRIU, inbound publishing, GPUs, concurrent
-execs in a session, forking a session from a generation (restore is
-same-session rollback only), and a highly available server.
-
-## Guarantees
-
-- **A generation is complete or does not exist.** Creating its manifest is the
-  commit, and that happens only after the archive was stored. Later corruption
-  is noticed on restore, which then fails and leaves the session as it was.
-- **Changes are never lost silently.** A session that lost its sandbox, or may
-  have lost changes with it, is suspended as not clean: `Ensure` refuses to
-  resume it, and only an explicit `Restore` goes on from the last checkpoint.
-- **What is not in a checkpoint is lost with the sandbox**, for example when a
-  node fails.
-- **An exec with an `exec_id` runs at most once per sandbox** as long as it is
-  among the last 32. After a restart of the server it goes on, and the same ID
-  returns its result.
-- **Two writers cannot overwrite each other**: every durable write is the
-  conditional creation of a new object. The loser stops for good.
-
-Uploads differ by storage:
-
-| What is uploaded                          | S3-compatible storage    | Azure Blob Storage                 |
-| ----------------------------------------- | ------------------------ | ---------------------------------- |
-| replaces an existing archive              | only by the same content | refused                            |
-| has another size than announced           | refused                  | noticed before the commit          |
-| has other content of the announced length | refused                  | noticed only on restore: data loss |
-| verified with                             | RustFS 1.1.0             | Azurite, not the real service      |
-
-## Session operations
-
-`hakoniwa.Manager` is the whole API. A turn is usually `Ensure`, any number of
-`Exec`, then `Checkpoint`.
-
-- `Ensure` creates a session or resumes it from its latest checkpoint. It
-  refuses with `ErrRollbackRequired` if that would lose changes, and with
-  `ErrSessionDestroyed` for a destroyed ID unless asked to reattach.
-- `Exec` never resumes a session: it fails with `ErrSessionSuspended`.
-- `Checkpoint` saves the workspace as a new generation if it changed. An empty
-  workspace is generation 0, which always exists.
-- `Restore` starts a new sandbox from any generation and switches to it. This
-  is the only way to go on after losing changes. By default (`keep_current:
-  true` over REST) it first saves the current workspace as a `pre_restore`
-  generation. **If it fails after that, the head is the `pre_restore`
-  generation**, as the sandbox goes on with just that content. So repeat a
-  failed restore with the number of the generation, not with `"head"`, which
-  means another one by then.
-- `Destroy` stops the sandbox and keeps the data for up to seven days.
-
-`Manager.Run` does the background work and has to run all the time; until it has
-found out which sandboxes exist, `List` fails with `ErrRebuilding` and `Ready` is
-false. In short:
-
-- A session that nobody used for its idle timeout (30 minutes unless set) is
-  saved and suspended, so `Ensure` resumes it without a loss. If saving fails,
-  the sandbox stays and this is tried again every 5 minutes.
-- After 24 hours a sandbox is suspended in the same way even if it is in use,
-  but not during an operation. If saving fails then, its changes are lost and
-  the session is not clean.
-- Data of a destroyed session is deleted within an hour after its retention
-  time. State records that were superseded and archives that never became a
-  generation go after 24 hours.
-- A session whose sandbox is gone is suspended as `pod_lost`. It is clean if no
-  exec was started since the head was committed or restored. A restart of the
-  server loses that information, so a sandbox lost across one **always counts as
-  not clean**, even if nothing ran. This is intended: a needless `Restore` is
-  better than changes lost silently.
-- After a restart, a sandbox that does not answer for a minute counts as lost and
-  is deleted.
-- A Pod without a session is deleted 10 minutes after it was first seen, and
-  superseded Pods of a session at once. If 5 or more Pods have no session and
-  they are the majority, **no Pod is deleted** and an error is logged at every
-  sweep: this looks like the wrong bucket. If it is the right one, delete the
-  Pods by hand.
-
-There must be one `Manager` per state store. One that finds another writer
-stops for good with `ErrFenced`; restarting is up to the host process. A host
-that learns by itself that it is not the only writer any more calls `Stop`.
-
-## Extension points
-
-The root package depends only on the standard library. What differs between
-deployments is behind three interfaces:
-
-| Interface     | Purpose                                | Implementations                               |
-| ------------- | -------------------------------------- | --------------------------------------------- |
-| `StateStore`  | Session state and generation manifests | `statestore/objstate` (object storage, no DB) |
-| `ObjectStore` | Generation archives                    | `objectstore/s3`, `objectstore/azureblob`     |
-| `Runtime`     | Sandboxes and access to their agent    | `runtime/kube` (plain Pods)                   |
-
-A storage service must provide:
-
-- conditional creation (`If-None-Match: *`) where exactly one of several
-  concurrent writers succeeds;
-- reads and listings that reflect completed writes immediately;
-- presigned uploads that reject content whose SHA-256 or length differs from
-  what was signed.
-
-### Weaker guarantees on Azure
-
-`objectstore/azureblob` does not meet the last point: a shared-key SAS can
-carry neither a checksum nor a length, so **Azure does not verify archives on
-upload**. Whoever holds an upload URL can store any content under that one key.
-What is left is:
-
-- an upload can only create the blob, never replace it;
-- a wrong size is noticed before the generation is committed (`HeadObject`);
-- wrong content of the right size is noticed **only on restore**, when the
-  archive is checked against the SHA-256 in the manifest. The generation is
-  lost by then; the corruption is detected, not prevented.
-
-Treat the Azure preset as experimental. Use S3-compatible storage that passes
-the full suite where this matters.
-
-## Inside the sandbox
-
-`hk-agent` (`cmd/hk-agent`) is PID 1 of the workload container. It runs
-commands and moves the workspace to and from object storage through presigned
-URLs; it has no storage credentials. What callers should know:
-
-- **Processes do not outlive a command.** Everything a command leaves running
-  is killed when it ends, so that checkpoints see a workspace at rest.
-- **Only the workspace is saved**: regular files, directories and symlinks with
-  their permissions. Ownership and special files are not, and `TMPDIR` is lost.
-- **Files that look like secrets are not saved and are missing after a
-  restore**, at any depth: `.env` and `.env.*` (but not `.env.example`,
-  `.env.sample`, `.env.template` and `.env.dist`), `*.key`, `*.p12`, `*.pfx`,
-  `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `.envrc`, `.netrc`,
-  `.git-credentials`, `.npmrc`, `.pypirc`, `.kube/config`,
-  `.docker/config.json`, and everything in `.ssh`, `.gnupg`, `.aws` and
-  `.azure`. A directory with such a name is left out as a whole, even if it is
-  a Python environment called `.env`. Other secrets, such as private keys in
-  `*.pem` files, are saved like any file.
-- **The Pod is hardened**: user 1000 without privileges, a read-only root
-  filesystem, no service account token. Only the workspace (also `HOME`) and
-  `/tmp` are writable. If the container dies, for example because it runs out
-  of memory, the sandbox is lost and with it everything since the last
-  checkpoint.
-
-## Shared volume (experimental)
-
-With `shared_volume: on`, sandboxes have two more directories, to exchange files
-with the caller. Without it, which is the default, nothing changes.
-
-| In the sandbox    | On the volume                   | Sandboxes can  | Meant for                    |
-| ----------------- | ------------------------------- | -------------- | ---------------------------- |
-| `/shared/user`    | `user-shared`                   | read           | what the caller gives to all |
-| `/shared/session` | `sessions/<session key>/shared` | read and write | what the session hands over  |
-
-There is one ReadWriteMany volume per Hakoniwa namespace, created with
-`user_volume_storage_class` (required) and `user_volume_size` (100Gi). The caller
-mounts the same directories in a Pod of its own, the first one writable and the
-second one with `readOnly: true` on the volume mount. Hakoniwa has no part in
-that, and no API for these files. What the caller needs for its mounts is a
-contract:
-
-- **Claim**: `hk-user-<namespace>`, in the Kubernetes namespace of the sandboxes.
-  `<namespace>` is the Hakoniwa namespace.
-- **`subPath`**: `user-shared` and `sessions/<session key>/shared`.
-- **Session key**: `hex(sha256(namespace + "/" + id)[:16])`, the first 16 bytes of
-  the hash as 32 lowercase hex digits. `namespace` is the Hakoniwa namespace and
-  `id` the session ID as it is, in its original case. In Go, this is
-  `hakoniwa.SessionKey(namespace, id)`.
-
-The workspace is the same as without it. What is different in `/shared`:
-
-- **Checkpoints do not include it.** `Restore` does not roll it back, and a
-  checkpoint after changes in `/shared` only is `unchanged`. A symlink from the
-  workspace is saved as a link, without what it points to.
-- **Nothing deletes it**, not even `Destroy` with `retain_seconds=0`: how to clean
-  up is not decided yet. A session that is created again with the same ID finds
-  the old files in `/shared/session`. Delete them or the claim by hand.
-- **Writes are not atomic.** Readers can see half a file, and during a `Restore`,
-  or if its node is cut off, an old sandbox can still write. Write to another name
-  and rename it, and do not rely on another node seeing a change at once.
-- **Do not trust what is in `/shared/session`.** Symlinks there point to files of
-  whoever follows them, so do not follow them when copying (`cp -P`).
-- **All sessions of the namespace can read `/shared/user`**, so it is no place for
-  secrets of one of them.
-- **They also share the space.** There is no limit per session, and how strictly
-  `user_volume_size` is enforced is up to the storage.
-- **The volume must let user 1000 write to directories that the kubelet creates.**
-  It creates missing `subPath` directories as root of the node (`nobody` on NFS
-  with `root_squash`), with the mode of the root of the volume. So it is not
-  enough that user 1000 can write to that root, for example as its owner:
-  - If the driver supports `fsGroup`, Kubernetes takes care of it. It does so only
-    if the root of the volume does not match yet (`fsGroupChangePolicy:
-    OnRootMismatch`), as going through all files at every start of a sandbox
-    would be slow. Modes of files that are added later are not corrected.
-  - If it does not, like many ReadWriteMany drivers, either give the root of the
-    export mode 0777, or have the NFS server map everyone to user 1000
-    (`all_squash,anonuid=1000,anongid=1000`).
-
-Sessions cannot start while the claim is unusable: if it is being deleted, has lost
-its volume, belongs to another `instance_id`, is not ReadWriteMany, is a block
-volume, or has another storage class than configured. A new `user_volume_size` is
-only used for new claims.
-
-## Limits
-
-Values marked with a setting can be changed in the server configuration; the
-library has them in `hakoniwa.Limits`.
-
-| Limit                                 | Default               | Setting                                   | When exceeded             |
-| ------------------------------------- | --------------------- | ----------------------------------------- | ------------------------- |
-| running sandboxes per namespace       | 20                    | `max_sandboxes`                           | 429 for starting one      |
-| lifetime of a sandbox                 | 24 h                  | `sandbox_lifetime_seconds`                | suspended                 |
-| idle timeout                          | 30 min (5 min to 4 h) | `min_idle_timeout_seconds`                | suspended                 |
-| uncompressed checkpoint               | 2 GiB                 | `max_workspace_bytes`                     | 429 for the checkpoint    |
-| files and directories in a checkpoint | 1,000,000             | `max_workspace_files`                     | 429 for the checkpoint    |
-| generations per session               | 50 and 20 GiB         | `max_generations`, `max_generation_bytes` | old ones are deleted      |
-| environment of a session              | 256 variables, 32 KiB |                                           | 400                       |
-| environment of an exec                | 256 variables, 32 KiB |                                           | 400                       |
-| labels                                | 16, 4 KiB             |                                           | 400                       |
-| exec                                  | 1 at a time, 30 min   |                                           | 409; stopped              |
-| output and input of an exec           | 1 MiB per stream      |                                           | only the end is kept; 400 |
-
-`max_sandboxes` applies whenever a sandbox is started: to create, reattach,
-resume or restore a session. The sandbox that a restore replaces does not count.
-The error has `scope`, `limit` and `current` (the other sessions with a sandbox)
-in its `details`.
-
-## Server
-
-`hakoniwa serve` needs Kubernetes and a bucket. It keeps a Lease, so that there
-is only one writer: a server without it answers 503, and one that loses it
-exits. `/readyz` answers 200 once the server has the Lease and knows which
-sandboxes exist.
-
-```bash
-for target in server agent sandbox; do
-  docker build --target "$target" -t "<registry>/hakoniwa-$target:<tag>" . # and push
-done
-kubectl apply -f deploy/namespaces.yaml
-key="$(openssl rand -hex 32)" # the API key of namespace "acme"
-kubectl create secret generic hakoniwa-server -n hakoniwa-system \
-  --from-literal=HAKONIWA_POD_TOKEN_SECRET="$(openssl rand -hex 32)" \
-  --from-literal=HAKONIWA_API_KEYS="{\"acme\":\"$(printf %s "$key" | sha256sum | cut -d' ' -f1)\"}" \
-  --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=...
-kubectl apply -k deploy
+  main -->|"Ensure / Exec / Checkpoint"| s1
+  main -->|"並列タスク発行"| s2
+  gen -->|"開始時に配布・復元"| s1
+  s1 -->|"ターン境界で世代を返却"| gen
+  gen -->|"回収・直列マージして次世代へ"| main
+  s1 -.->|"受け渡し（/shared/session → 昇格）"| main
 ```
 
-Before the last step, adapt `deploy/`:
+### L1: ユーザー層（長命・単一書き手）
 
-- `config.yaml`: storage, images and `runtime_class`. Without a runtime class
-  sandboxes share the kernel of the node. `cmd/hakoniwa/config.go` lists all
-  settings; each can also be a `HAKONIWA_<NAME>` variable, which wins.
-- `instance_id` in `config.yaml` is optional but recommended. The first start
-  records the ID of the installation in the bucket (`_hakoniwa/instance.json`), a
-  random one if it is not set. A server whose setting differs refuses to start,
-  which is what notices a wrong bucket. Pods carry the ID as the label
-  `hakoniwa.io/instance`, and those with another one are left alone.
-- `networkpolicy.yaml`: the address of the storage. The policy only works if the
-  network plugin of the cluster enforces it.
-- `deployment.yaml`: the image.
+呼び出し側システム（main）が担う層です。ユーザー全体の home に相当する領域を持ち、タスクの発行・結果の回収といった調停、セッション成果の昇格、memory のマージ適用を行います。後述の `user shared` に対する唯一の書き手でもあります。
 
-The server speaks plain HTTP. Put something that terminates TLS in front of it.
+### L2: セッション層（短命・並列 1..N）
 
-### API
+Hakoniwa が提供する sandbox セッションの層です。各セッションは独立して並列稼働（1..N）し、作業場 `/workspace` は ephemeral（`emptyDir`）として用意されます。作業はすべて `/workspace` 内で行い、セッション同士は互いに干渉しません。
 
-Requests carry `Authorization: Bearer <key>`. The key decides the namespace, and
-sessions of others do not exist (404).
+```text
+Ensure（作成／再開）
+  └─▶ Exec（複数回・stateless turn）
+        └─▶ Checkpoint（ターン境界で /workspace を世代保存）
+              ├─▶ 次のターン（Exec → Checkpoint ...）
+              ├─▶ Suspend（idle 停止） ──▶ Resume（次回の Ensure で最新世代から再開）
+              ├─▶ Restore（指定世代から新 sandbox で明示復帰）
+              └─▶ Destroy（終了・保持期間後に削除）
+```
 
-| Request                              | Body                                                                                     |
-| ------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `PUT /v1/sessions/{id}`              | `env`, `labels`, `idle_timeout_seconds`, `on_destroyed` (`"reject"` or `"reattach"`)     |
-| `GET /v1/sessions/{id}`              |                                                                                          |
-| `GET /v1/sessions?phase=READY`       |                                                                                          |
-| `DELETE /v1/sessions/{id}`           | none; `?retain_seconds=` (7 days; 0 deletes at once)                                     |
-| `POST /v1/sessions/{id}/exec`        | `command` (argv), `exec_id`, `cwd`, `env`, `stdin`, `timeout_seconds`                    |
-| `GET /v1/sessions/{id}/execs/{exec}` |                                                                                          |
-| `POST /v1/sessions/{id}/checkpoints` | `label`                                                                                  |
-| `GET /v1/sessions/{id}/generations`  |                                                                                          |
-| `POST /v1/sessions/{id}/restore`     | `gen` (a number, `"head"`, or 0 for an empty workspace), `keep_current` (default `true`) |
+### L3: 記憶・世代層（世代管理・配布型）
 
-- `stdin`, `stdout` and `stderr` are base64, as they need not be text.
-- Operations wait up to `wait_seconds` (1 to 60, default 60; for `DELETE` in the
-  query). If that is not enough, the answer is **202** and the operation goes
-  on: follow `current_op` and `last_op` of the session, or the exec by its
-  `exec_id`.
-- Failures are `{"error": {"code", "message", "retryable", "details"}}`, such as
-  409 `session_suspended`, `rollback_required`, `spec_conflict` and
-  `session_busy`, 410 `session_destroyed`, 429 `quota_exceeded`, or 503
-  `rebuilding` for the session list right after a start. The codes are
-  in `internal/httpapi/errors.go`.
-- Sessions have `idle_deadline` and `pod_deadline`, which is when the sandbox
-  reaches its lifetime. Errors in `last_op` and `last_checkpoint_error` start with
-  the same codes as failures.
-- Unknown fields are refused.
+checkpoint 世代と memory の置き場です。オブジェクトストレージ上の不変な世代を正本とし、git の `checkout` / `commit` / `merge` に近いモデルで扱います。
 
-## Development
+```text
+最新世代を RO で展開（開始時）
+  └─▶ セッションで作業（正本は直接書き換えない）
+        └─▶ 終了時に世代・差分として返却
+              └─▶ L1 が直列に適用・マージして次世代を確定
+```
 
-The Go and GitHub Actions setup mirrors
-[mutrim](https://github.com/illumination-k/mutrim): toolchain and tasks are
-managed by [mise](https://mise.jdx.dev/) in a single `mise.toml`: base tasks
-(formatting, pre-commit, GitHub Actions lint) and Go tasks (build / lint /
-test) live side by side as `*:base`, `*:gha` and `*:golang` task families.
+## 共有領域と権限マトリクス
+
+`shared_volume: on` を有効にすると、`/workspace` に加えて受け渡し専用の `/shared`（RWX PVC）がマウントされます。
+
+- **`/workspace`（ephemeral）**: 作業の場。checkpoint 対象であり、Hakoniwa の整合性保証はすべてここに閉じる。
+- **`/shared`（RWX PVC）**: 受け渡しの置き場であり、**checkpoint 対象外**。世代に残したいファイルは `/workspace` にコピーして初めて保存対象になる。境界はコピーであり、それが同期点になる。
+
+| 領域             | sandbox 内パス    | L1（呼び出し側） | L2（セッション） | checkpoint 対象 |
+| ---------------- | ----------------- | ---------------- | ---------------- | --------------- |
+| 作業場           | `/workspace`      | —                | RW               | 対象            |
+| `user shared`    | `/shared/user`    | RW               | R                | 対象外          |
+| `session shared` | `/shared/session` | R                | RW               | 対象外          |
+
+各共有領域の書き手は持ち主の層だけであり、単一書き手がマウント権限で強制されます。L1 は `session shared` に書き込めないため、稼働中セッションの足場を上から踏む事故が起きません。
+
+### 昇格 flow
+
+成果の昇格は「読み手がコピーする」で統一します。
+
+```text
+L2 が成果を /shared/session に置く
+  └─▶ L1 が session shared から読む
+        └─▶ L1 が user shared（/shared/user）へコピーして昇格（全体の資産になる）
+```
+
+### `session shared` の後始末
+
+`session shared` は checkpoint の外にあるため、セッション終了後に残骸が残ります。後始末の方針は、purge 時に `SecretsPatterns` を適用して検証済みの snapshot を取得してから sweep する、というものです。取得した snapshot には保持期限（既定 30 日）を付けます。
+
+## 操作（API）
+
+Go ライブラリの `hakoniwa.Manager` が全操作を提供します。`hakoniwa serve` は同じ操作をそのまま REST で公開します。
+
+| `hakoniwa.Manager` | REST (`hakoniwa serve`)               | 概要                                                     |
+| ------------------ | ------------------------------------- | -------------------------------------------------------- |
+| `Ensure`           | `PUT /v1/sessions/{id}`               | セッションを作成、または最新世代から再開する             |
+| `Get`              | `GET /v1/sessions/{id}`               | セッションの状態を取得する                               |
+| `List`             | `GET /v1/sessions`                    | セッション一覧を取得する                                 |
+| `Exec`             | `POST /v1/sessions/{id}/exec`         | コマンドを実行する（停止中のセッションは起こさない）     |
+| `GetExec`          | `GET /v1/sessions/{id}/execs/{exec}`  | 実行結果を取得する                                       |
+| `Checkpoint`       | `POST /v1/sessions/{id}/checkpoints`  | `/workspace` を新しい世代として保存する                  |
+| `ListGenerations`  | `GET /v1/sessions/{id}/generations`   | コミット済み世代の一覧を取得する                         |
+| `Restore`          | `POST /v1/sessions/{id}/restore`      | 指定世代から新しい sandbox を起動して復帰する            |
+| `Destroy`          | `DELETE /v1/sessions/{id}`            | セッションを終了し、保持期間後にデータを削除する         |
+
+## 差し替え点（3 interface）
+
+環境ごとの差分は 3 つの interface だけに閉じ込めています。それ以外（checkpoint 手順、世代の意味論、Pod 内エージェント `hk-agent`）はコアに固定しています。
+
+| Interface     | 役割                         | 既定実装                                          |
+| ------------- | ---------------------------- | ------------------------------------------------- |
+| `StateStore`  | セッション状態と世代メタデータ | `statestore/objstate`（オブジェクトストレージ・DB なし） |
+| `ObjectStore` | 世代アーカイブの実体         | `objectstore/s3`（S3 互換オブジェクトストレージ） |
+| `Runtime`     | sandbox の実体とエージェント接続 | `runtime/kube`（Kubernetes の素の Pod）           |
+
+## 使い方・開発
+
+Go アプリケーションから `github.com/illumination-k/hakoniwa` の `hakoniwa.Manager` を直接組み込むのが基本です。Go 以外の言語から使う場合は、同じ操作を REST で提供する薄いラッパー `hakoniwa serve` を利用します。
+
+ツールチェーンとタスクは [mise](https://mise.jdx.dev/) で管理しています。
 
 ```bash
 mise install
-mise run ci    # fmt/lint/test across all task families
-go run ./cmd/hakoniwa version
+mise run ci
 ```
 
-### Verification
+詳細な設計とアーカイブ仕様は以下を参照してください。
 
-- **Property tests** with [rapid](https://pgregory.net/rapid) are part of
-  `mise run test`. They compare a `Manager` with a model over random operations
-  on a session (`property_test.go`), and check that archives of random trees are
-  deterministic and can be restored (`archive`). A failure prints the
-  flags that reproduce it; `-rapid.checks=1000` searches longer.
-- **Mutation tests** with [mutrim](https://github.com/illumination-k/mutrim) show
-  which changes to the root package, `statestore/objstate` and `archive`
-  no test notices. They are informational: CI runs them weekly and on demand, not
-  for pull requests, and no score fails the job. To run them locally, which is
-  slow, use the task below. It prints a JSON summary and writes the details to
-  `.mutrim/`, such as `mutation-report.html`.
-  - Only one mutant per source line is run, so the score is that of a sample.
-  - Read the score as an upper bound. A mutant that exceeds the time limit of
-    10 s, which `mutrim test` has no option for, is a `timeout` and counts as
-    killed, although it may just have been slow. A `run_error`, where the test
-    process died without a failed test, counts neither as killed nor as survived.
-
-```bash
-mise run verify:mutrim
-```
-
-- **Known bugs stay caught**: [mutrim.extra.json](mutrim.extra.json) lists ways to
-  break the code that a test must notice. `mise run verify:mutants` tries each of them
-  in well under a minute, and CI does so for pull requests. It fails if no test notices
-  one, or if an entry no longer applies because its code changed: then adapt the entry.
-  Add one for every bug worth a regression test.
-
-### Storage conformance tests
-
-`go test ./...` runs the conformance suite (`internal/storetest`) against an
-in-memory store. To run it against real storage, point it at an existing
-bucket. It writes under random prefixes and cleans up after itself.
-
-```bash
-export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
-HK_TEST_S3_ENDPOINT=http://127.0.0.1:9000 HK_TEST_S3_BUCKET=hakoniwa-test \
-  HK_TEST_S3_REGION=us-east-1 \
-  go test -count=1 -run TestConformance ./objectstore/s3
-
-HK_TEST_AZURE_CONTAINER_URL=http://127.0.0.1:10000/<account>/<container> \
-  HK_TEST_AZURE_ACCOUNT_NAME=... HK_TEST_AZURE_ACCOUNT_KEY=... \
-  go test -count=1 -run TestConformance ./objectstore/azureblob
-```
-
-The Azure preset is verified against
-[Azurite](https://github.com/Azure/Azurite). The cases that require the storage
-to verify SHA-256 and length are skipped as unsupported by design, and replaced
-by cases for the guarantees listed above. Azurite may differ from the real
-service in details such as conditional creation; running the suite against a
-real account (`https://<account>.blob.core.windows.net/<container>`) remains
-optional.
-
-### Kubernetes e2e
-
-`test/e2e/run.sh` deploys the server, RustFS and Azurite into a
-[kind](https://kind.sigs.k8s.io/) cluster and runs the Go tests in `test/e2e`
-(build tag `e2e`) against it: all of them on RustFS, the checkpoint part again
-on Azurite, and all of them again with the shared volume. That is on an NFS server
-in the cluster, so the host needs the kernel modules `nfs` and `nfsv4`. Sandboxes
-use runc there, so it says nothing about Kata. CI runs it whenever the code,
-images or manifests change.
-
-```bash
-kind create cluster
-mise run e2e
-```
+- 設計ドキュメント: [docs/DESIGN.md](docs/DESIGN.md)
+- アーカイブモジュール: [archive/README.md](archive/README.md)
 
 ## License
 
