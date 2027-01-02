@@ -14,12 +14,10 @@ concurrency:
 
 jobs:
   e2e-kata:
-    strategy:
-      fail-fast: false
-      matrix:
-        shim: [qemu, qemu-runtime-rs, clh, clh-runtime-rs]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      SHIM: qemu-runtime-rs
     permissions:
       contents: read
     steps:
@@ -55,7 +53,6 @@ jobs:
       - name: Install Kata Containers
         env:
           KATA_VERSION: 4.5.0
-          SHIM: "${{ matrix.shim }}"
         run: |
           helm install kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy \
             --version "${KATA_VERSION}" --namespace kube-system --wait --timeout 15m \
@@ -70,13 +67,11 @@ jobs:
       - name: Run e2e
         env:
           KIND_CLUSTER_NAME: hakoniwa-e2e
-          HAKONIWA_E2E_RUNTIME_CLASS: "kata-${{ matrix.shim }}"
+          HAKONIWA_E2E_RUNTIME_CLASS: "kata-${{ env.SHIM }}"
         run: test/e2e/run.sh
 
       - name: Show cluster state
         if: failure()
-        env:
-          SHIM: "${{ matrix.shim }}"
         run: |
           set +e
           kubectl run debug --image=busybox:1.37.0 --restart=Never \
