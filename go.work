@@ -3,8 +3,12 @@ go 1.27.5
 use (
 	.
 	./archive
+	./workspace
 )
 
-// Without this, the go command looks for v0.0.0 online, although ./archive is in
-// use. Remove it when go.mod requires a released version.
-replace github.com/illumination-k/hakoniwa/archive v0.0.0 => ./archive
+// Without this, the go command looks for v0.0.0 online, although the directories
+// are in use. Remove it when go.mod requires released versions.
+replace (
+	github.com/illumination-k/hakoniwa/archive v0.0.0 => ./archive
+	github.com/illumination-k/hakoniwa/workspace v0.0.0 => ./workspace
+)

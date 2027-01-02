@@ -13,6 +13,8 @@ on:
       - "go.work"
       - "archive/go.mod"
       - "archive/go.sum"
+      - "workspace/go.mod"
+      - "workspace/go.sum"
       - "Dockerfile"
       - ".dockerignore"
       - "deploy/**"
@@ -26,6 +28,8 @@ on:
       - "go.work"
       - "archive/go.mod"
       - "archive/go.sum"
+      - "workspace/go.mod"
+      - "workspace/go.sum"
       - "Dockerfile"
       - ".dockerignore"
       - "deploy/**"
@@ -60,7 +64,7 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: "${{ runner.os }}-go-e2e-${{ hashFiles('go.sum', 'archive/go.sum') }}"
+          key: "${{ runner.os }}-go-e2e-${{ hashFiles('go.sum', 'archive/go.sum', 'workspace/go.sum') }}"
           restore-keys: "${{ runner.os }}-go-"
 
       - name: Create kind cluster

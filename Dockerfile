@@ -5,6 +5,7 @@ FROM golang:1.27.5-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum go.work ./
 COPY archive/go.mod archive/go.sum ./archive/
+COPY workspace/go.mod workspace/go.sum ./workspace/
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/ ./cmd/hakoniwa ./cmd/hk-agent

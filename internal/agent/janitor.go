@@ -18,6 +18,7 @@ import (
 
 	"github.com/illumination-k/hakoniwa/archive"
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
+	"github.com/illumination-k/hakoniwa/workspace"
 )
 
 // sharedRoot is both the name of the directory that a sandbox mounts, below that
@@ -48,8 +49,7 @@ type JanitorConfig struct {
 // Sessions could write anything there, so their files are not trusted: symlinks
 // are never followed, and permissions are repaired where they are in the way.
 type Janitor struct {
-	config  JanitorConfig
-	storage *http.Client
+	config JanitorConfig
 
 	busy   sync.Mutex // only for TryLock: requests are refused, not queued
 	staged *stagedSnapshot
@@ -70,7 +70,7 @@ func NewJanitor(config JanitorConfig) (*Janitor, error) {
 			return nil, fmt.Errorf("agent: directory %q is not an absolute path", dir)
 		}
 	}
-	return &Janitor{config: config, storage: newStorageClient()}, nil
+	return &Janitor{config: config}, nil
 }
 
 // Handler serves the protocol of a janitor described in package agentapi.
@@ -167,6 +167,18 @@ func (j *Janitor) prepare(ctx context.Context, req agentapi.SnapshotRequest) (an
 	}, nil
 }
 
+// archiveError maps errors of package archive to the protocol.
+func archiveError(err error) error {
+	switch {
+	case errors.Is(err, archive.ErrTooLarge), errors.Is(err, archive.ErrTooManyFiles), errors.Is(err, archive.ErrFileTooLarge):
+		return tooLarge(err.Error())
+	case errors.Is(err, archive.ErrInvalid):
+		return corrupt(err.Error())
+	default:
+		return err
+	}
+}
+
 func (j *Janitor) upload(ctx context.Context, req agentapi.SnapshotUploadRequest) error {
 	if j.staged == nil || j.staged.dir != req.SharedDir {
 		return &agentapi.Error{Status: http.StatusNotFound, Code: agentapi.CodeNotFound, Message: "no such prepared snapshot"}
@@ -176,7 +188,7 @@ func (j *Janitor) upload(ctx context.Context, req agentapi.SnapshotUploadRequest
 		return err
 	}
 	defer func() { _ = file.Close() }()
-	return upload(ctx, j.storage, io.NewSectionReader(file, 0, j.staged.file.Size), req.Upload)
+	return protocolError(workspace.Put(ctx, io.NewSectionReader(file, 0, j.staged.file.Size), workspace.Target(req.Upload)))
 }
 
 func (j *Janitor) discard() {

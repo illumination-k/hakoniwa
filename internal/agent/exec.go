@@ -21,7 +21,9 @@ type execution struct {
 	id     string
 	ctx    context.Context //nolint:containedctx // canceled to kill the command
 	cancel context.CancelFunc
-	done   chan struct{} // closed once result is final
+	// release gives the workspace back.
+	release func()
+	done    chan struct{} // closed once result is final
 
 	// The rest is guarded by Agent.mu. result is replaced, never modified. The
 	// captures are nil unless the command is running.
@@ -79,17 +81,19 @@ func (a *Agent) startExec(ctx context.Context, req agentapi.ExecRequest) (*execu
 	if e := a.findExec(req.ExecID); e != nil {
 		return e, nil
 	}
-	if err := a.begin("exec " + req.ExecID); err != nil {
-		return nil, err
+	release, err := a.workspace.Use("exec " + req.ExecID)
+	if err != nil {
+		return nil, protocolError(err)
 	}
 	ctx = context.WithoutCancel(ctx)
 	execCtx, cancel := context.WithCancel(ctx)
 	e := &execution{
-		id:     req.ExecID,
-		ctx:    execCtx,
-		cancel: cancel,
-		done:   make(chan struct{}),
-		result: agentapi.ExecResult{ExecID: req.ExecID, Status: agentapi.ExecRunning, StartedAt: time.Now().UTC()},
+		id:      req.ExecID,
+		ctx:     execCtx,
+		cancel:  cancel,
+		release: release,
+		done:    make(chan struct{}),
+		result:  agentapi.ExecResult{ExecID: req.ExecID, Status: agentapi.ExecRunning, StartedAt: time.Now().UTC()},
 	}
 	// Only the newest can be running, so this never drops a running one.
 	a.execs = append(a.execs, e)
@@ -117,7 +121,7 @@ func (a *Agent) runExec(ctx context.Context, e *execution, req agentapi.ExecRequ
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e.result, e.stdout, e.stderr = result, nil, nil
-	a.current = ""
+	e.release()
 	close(e.done)
 }
 
@@ -159,7 +163,7 @@ func (a *Agent) runCommand(ctx context.Context, e *execution, req agentapi.ExecR
 	cmd := exec.CommandContext(commandCtx, req.Command[0], req.Command[1:]...) //nolint:gosec // running commands is the purpose
 	cmd.Dir = req.Cwd
 	if !filepath.IsAbs(cmd.Dir) {
-		cmd.Dir = filepath.Join(a.config.WorkspaceDir, cmd.Dir)
+		cmd.Dir = filepath.Join(a.workspace.Dir(), cmd.Dir)
 	}
 	cmd.Env = append(cmd.Env, a.config.Env...)
 	cmd.Env = append(cmd.Env, "TMPDIR="+a.config.TmpDir)

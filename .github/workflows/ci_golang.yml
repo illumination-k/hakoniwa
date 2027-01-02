@@ -41,17 +41,21 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: "${{ runner.os }}-go-${{ hashFiles('go.sum', 'archive/go.sum') }}"
+          key: "${{ runner.os }}-go-${{ hashFiles('go.sum', 'archive/go.sum', 'workspace/go.sum') }}"
           restore-keys: "${{ runner.os }}-go-"
 
       - name: Build
         run: go build ./...
 
-      # A module of its own, which ./... above does not include.
+      # Modules of their own, which ./... above does not include.
       - name: Build archive
         working-directory: archive
         run: go build ./...
 
-      # Vet, lint and test, also of archive.
+      - name: Build workspace
+        working-directory: workspace
+        run: go build ./...
+
+      # Vet, lint and test, also of archive and workspace.
       - name: CI
         run: mise run ci:golang

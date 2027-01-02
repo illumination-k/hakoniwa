@@ -12,6 +12,7 @@ AI エージェントに「区切られた小さな世界」を渡すための�
 - **実行基盤と隔離の分離**: 実行基盤は Kubernetes の素の Pod、隔離は Kata Containers（RuntimeClass）。隔離レイヤーはストレージ設計と直交する。
 - **S3 互換ストレージのみ**: 保存先は S3 互換オブジェクトストレージ。DB は必須にせず、クラウド固有サービスにも依存しない。
 - **独立したアーカイブ形式**: tar+zstd によるアーカイブ処理は独立した Go モジュール [archive/](archive/README.md)（`github.com/illumination-k/hakoniwa/archive`）として切り出している。
+- **独立した保存処理**: 静止・差分・転送・復元は [workspace/](workspace/workspace.go)（`github.com/illumination-k/hakoniwa/workspace`）として切り出している。exec も HTTP API も知らず、`hk-agent` はこれに両者を足したもの。
 
 ### 契約の要点
 

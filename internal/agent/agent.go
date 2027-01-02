@@ -6,20 +6,18 @@
 package agent
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/illumination-k/hakoniwa/archive"
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
+	"github.com/illumination-k/hakoniwa/workspace"
 )
 
 // Config configures an Agent. All fields are required except Env
@@ -45,36 +43,11 @@ type Config struct {
 // Agent executes one operation at a time: a command, a checkpoint step or a
 // restore.
 type Agent struct {
-	config  Config
-	storage *http.Client
+	config    Config
+	workspace *workspace.Workspace // also decides whose turn it is
 
-	mu sync.Mutex
-	// current describes the operation in progress; it is empty when idle.
-	current string
-	// preparing is set while staged is being made.
-	preparing bool
-	execs     []*execution // the most recent ones, oldest first
-	staged    *stagedLayer
-
-	// saved describes the workspace as of the generation that it was last restored
-	// from or saved to, and prepared as of the last prepared checkpoint. Whether
-	// that became a generation is only known from the next request. Only the
-	// operation in progress uses them, without a.mu.
-	saved, prepared snapshot
-}
-
-// snapshot describes the workspace at the time of an operation.
-type snapshot struct {
-	opID  string
-	index *archive.Index
-}
-
-// stagedLayer is a prepared checkpoint.
-type stagedLayer struct {
-	opID     string
-	path     string
-	response *agentapi.PrepareResponse
-	uploaded int // the number of chunks
+	mu    sync.Mutex   // taken before calling workspace, if both are needed
+	execs []*execution // the most recent ones, oldest first
 }
 
 // New checks config and returns an idle Agent.
@@ -86,72 +59,29 @@ func New(config Config) (*Agent, error) {
 	if config.StopProcesses == nil {
 		return nil, errors.New("agent: StopProcesses is not set")
 	}
-	for _, dir := range []*string{&config.WorkspaceDir, &config.TmpDir, &config.ArchiveDir} {
-		if !filepath.IsAbs(*dir) {
-			return nil, fmt.Errorf("agent: directory %q is not an absolute path", *dir)
-		}
-		resolved, err := filepath.EvalSymlinks(*dir)
-		if err != nil {
-			return nil, fmt.Errorf("agent: %w", err)
-		}
-		*dir = resolved
+	a := &Agent{config: config}
+	var err error
+	a.workspace, err = workspace.New(workspace.Config{
+		Dir:        config.WorkspaceDir,
+		StagingDir: config.ArchiveDir,
+		Quiesce:    a.stopProcesses,
+		Patterns:   archive.SecretsPatterns(),
+		ChunkBytes: config.ChunkBytes,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("agent: %w", err)
 	}
-	// Otherwise archives would contain themselves and a restore delete them.
-	for _, dir := range []string{config.TmpDir, config.ArchiveDir} {
-		if contains(config.WorkspaceDir, dir) || contains(dir, config.WorkspaceDir) {
-			return nil, fmt.Errorf("agent: %s and the workspace %s overlap", dir, config.WorkspaceDir)
-		}
+	// Otherwise checkpoints would contain temporary files and a restore delete them.
+	if a.config.TmpDir, err = a.workspace.Outside(config.TmpDir); err != nil {
+		return nil, fmt.Errorf("agent: %w", err)
 	}
-	config.ChunkBytes = cmp.Or(config.ChunkBytes, 512<<20)
-	return &Agent{config: config, storage: newStorageClient()}, nil
-}
-
-func contains(dir, path string) bool {
-	rel, err := filepath.Rel(dir, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
-}
-
-// claim reserves the agent for an operation. The caller must hold a.mu and
-// call a.end when done.
-func (a *Agent) claim(operation string) error {
-	if a.current != "" {
-		return &agentapi.Error{Status: http.StatusConflict, Code: agentapi.CodeBusy, Message: a.current + " is in progress"}
-	}
-	a.current = operation
-	return nil
-}
-
-// begin is claim for a new operation. It drops the archive staged by an
-// earlier checkpoint: the coordinator runs one operation at a time, so
-// starting another one means that it gave up on that checkpoint, for example
-// because it restarted. Refusing instead would block the sandbox for good.
-func (a *Agent) begin(operation string) error {
-	if err := a.claim(operation); err != nil {
-		return err
-	}
-	a.dropStaged()
-	return nil
-}
-
-func (a *Agent) end() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.current = ""
-	a.preparing = false
-}
-
-// dropStaged requires a.mu.
-func (a *Agent) dropStaged() {
-	if a.staged != nil {
-		removeFile(a.staged.path)
-		a.staged = nil
-	}
+	return a, nil
 }
 
 func (a *Agent) status() agentapi.Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	status := agentapi.Status{Checkpointing: a.preparing || a.staged != nil}
+	status := agentapi.Status{Checkpointing: a.workspace.Staging()}
 	// Only the newest can be running.
 	if n := len(a.execs); n > 0 && a.execs[n-1].result.Status == agentapi.ExecRunning {
 		status.RunningExecID = a.execs[n-1].id
