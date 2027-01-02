@@ -5,6 +5,9 @@ metadata:
   namespace: hakoniwa-system
 data:
   config.yaml: |
+    # The buckets go with their Pods, but the claim of the shared volume stays. In
+    # a cluster that was used before, it must not belong to somebody else.
+    instance_id: e2e
     s3_bucket: hakoniwa
     s3_region: us-east-1
     s3_endpoint: http://rustfs.hakoniwa-e2e.svc.cluster.local:9000

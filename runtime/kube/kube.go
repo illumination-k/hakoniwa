@@ -53,6 +53,15 @@ type Config struct {
 	WorkspaceSize resource.Quantity
 	TmpSize       resource.Quantity
 	ArchiveSize   resource.Quantity
+	// SharedVolume adds /shared/user and /shared/session to the sandboxes. They
+	// are on one ReadWriteMany volume per Hakoniwa namespace and not part of
+	// checkpoints; the workspace stays on its own volume.
+	SharedVolume bool
+	// UserVolumeStorageClass and UserVolumeSize (100Gi) describe the volumes of
+	// SharedVolume. The class is required then and must support ReadWriteMany.
+	// The size is for all sessions of a Hakoniwa namespace together.
+	UserVolumeStorageClass string
+	UserVolumeSize         resource.Quantity
 	// ActiveDeadline (25h) is when Kubernetes stops a Pod even if nobody else
 	// does.
 	ActiveDeadline time.Duration
@@ -68,6 +77,7 @@ func (c Config) withDefaults() Config {
 		{&c.WorkspaceSize, "10Gi"},
 		{&c.TmpSize, "1Gi"},
 		{&c.ArchiveSize, "3Gi"},
+		{&c.UserVolumeSize, "100Gi"},
 	} {
 		if field.quantity.IsZero() {
 			*field.quantity = resource.MustParse(field.value)
@@ -87,10 +97,12 @@ const (
 )
 
 // Runtime is a hakoniwa.Runtime on Kubernetes. It needs permission to create,
-// get, list and delete Pods in Config.Namespace.
+// get, list and delete Pods in Config.Namespace, and with Config.SharedVolume to
+// create and get PersistentVolumeClaims.
 type Runtime struct {
 	config Config
 	pods   typedcorev1.PodInterface
+	claims typedcorev1.PersistentVolumeClaimInterface
 	client *http.Client
 	port   int // always agentPort except in tests
 }
@@ -108,6 +120,9 @@ func New(client kubernetes.Interface, config Config) (*Runtime, error) {
 	if config.ActiveDeadline < 0 || config.ActiveDeadline%time.Second != 0 {
 		return nil, fmt.Errorf("kube: active deadline of %s", config.ActiveDeadline)
 	}
+	if config.SharedVolume && config.UserVolumeStorageClass == "" {
+		return nil, errors.New("kube: the shared volume needs a storage class")
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck,forcetypeassert // documented type
 	// Pods are reached directly, whatever proxy the environment names.
 	transport.Proxy = nil
@@ -115,6 +130,7 @@ func New(client kubernetes.Interface, config Config) (*Runtime, error) {
 	return &Runtime{
 		config: config.withDefaults(),
 		pods:   client.CoreV1().Pods(config.Namespace),
+		claims: client.CoreV1().PersistentVolumeClaims(config.Namespace),
 		client: &http.Client{Transport: transport},
 		port:   agentPort,
 	}, nil
@@ -123,6 +139,11 @@ func New(client kubernetes.Interface, config Config) (*Runtime, error) {
 // CreateSandbox implements hakoniwa.Runtime. It waits until ctx ends. After a
 // failure the Pod may exist; ListSandboxes finds it.
 func (r *Runtime) CreateSandbox(ctx context.Context, spec hakoniwa.SandboxSpec) (*hakoniwa.SandboxRef, error) {
+	if r.config.SharedVolume {
+		if err := r.ensureUserVolume(ctx, spec.Namespace); err != nil {
+			return nil, err
+		}
+	}
 	// An existing Pod of that name is not taken over: epochs are used once, so
 	// it is not what the caller thinks it is.
 	pod, err := r.pods.Create(ctx, r.config.pod(spec), metav1.CreateOptions{})
