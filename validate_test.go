@@ -127,3 +127,13 @@ func TestSessionRecordValidate(t *testing.T) {
 		}
 	}
 }
+
+// Two full checkpoints that share nothing must fit, next to what the older one
+// of them still refers to.
+func TestDefaultLimitsFitTogether(t *testing.T) {
+	t.Parallel()
+	limits := Limits{}.withDefaults()
+	if limits.GenerationBytes < 3*limits.WorkspaceBytes {
+		t.Errorf("generations may have %d bytes, too few for workspaces of %d", limits.GenerationBytes, limits.WorkspaceBytes)
+	}
+}
