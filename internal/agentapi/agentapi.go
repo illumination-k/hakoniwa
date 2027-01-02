@@ -15,6 +15,15 @@
 //	POST /checkpoints/{op_id}/commit-upload  UploadRequest
 //	POST /checkpoints/{op_id}/finish         no body
 //	POST /restore                            RestoreRequest
+//
+// A janitor is the same program in a Pod of its own. It snapshots and deletes what
+// sessions left on the shared volume, and serves other requests instead, besides
+// /healthz and /status:
+//
+//	POST /prepare                            SnapshotRequest -> SnapshotResponse
+//	POST /upload                             SnapshotUploadRequest
+//	POST /clear                              SharedDir
+//	POST /discard                            no body
 package agentapi
 
 import (
@@ -34,6 +43,7 @@ const (
 	EnvWorkspaceDir = EnvPrefix + "WORKSPACE_DIR"
 	EnvTmpDir       = EnvPrefix + "TMP_DIR"
 	EnvArchiveDir   = EnvPrefix + "ARCHIVE_DIR"
+	EnvSessionsDir  = EnvPrefix + "SESSIONS_DIR" // only for a janitor
 )
 
 // DefaultListenAddr is where the agent listens unless told otherwise.
@@ -219,6 +229,39 @@ type Download struct {
 	Chunk
 }
 
+// SharedDir names what one incarnation of a session has on the shared volume.
+type SharedDir struct {
+	SessionKey  string `json:"session_key"`
+	Incarnation string `json:"incarnation"`
+}
+
+// SnapshotRequest archives a directory. The archive is kept until it is
+// discarded or another one is prepared.
+type SnapshotRequest struct {
+	SharedDir
+	// MaxBytes limits the uncompressed archive.
+	MaxBytes int64 `json:"max_bytes"`
+	// MaxFiles limits all entries, including directories.
+	MaxFiles int64 `json:"max_files"`
+}
+
+// SnapshotResponse identifies the archive that is ready to be uploaded.
+type SnapshotResponse struct {
+	// Missing means that there is no directory and so no archive.
+	Missing bool `json:"missing"`
+	// SHA256 is lowercase hex.
+	SHA256          string   `json:"sha256"`
+	Bytes           int64    `json:"bytes"`
+	FileCount       int64    `json:"file_count"`
+	ExcludesApplied []string `json:"excludes_applied"`
+}
+
+// SnapshotUploadRequest uploads the archive of that directory.
+type SnapshotUploadRequest struct {
+	SharedDir
+	Upload
+}
+
 // ErrorCode tells failures apart.
 type ErrorCode string
 
@@ -238,7 +281,10 @@ const (
 	// is not valid.
 	CodeCorrupt ErrorCode = "corrupt"
 	// CodeStorage means that the transfer from or to object storage failed.
-	CodeStorage  ErrorCode = "storage"
+	CodeStorage ErrorCode = "storage"
+	// CodeIO means that a janitor got an I/O error from a volume. It says nothing
+	// about what is in the directory.
+	CodeIO       ErrorCode = "io"
 	CodeInternal ErrorCode = "internal"
 )
 

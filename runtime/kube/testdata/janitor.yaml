@@ -1,0 +1,74 @@
+metadata:
+  annotations:
+    hakoniwa.io/epoch: "1"
+    hakoniwa.io/namespace: acme
+  labels:
+    hakoniwa.io/instance: test
+    hakoniwa.io/role: janitor
+  name: hk-janitor-822b33ad87c148a0
+spec:
+  activeDeadlineSeconds: 90000
+  automountServiceAccountToken: false
+  containers:
+    - command:
+        - /hk-agent
+        - janitor
+      env:
+        - name: HK_LISTEN_ADDR
+          value: :7071
+        - name: HK_POD_TOKEN
+          value: test-token
+        - name: HK_SESSION_KEY
+          value: hk-janitor-822b33ad87c148a0
+        - name: HK_EPOCH
+          value: "1"
+        - name: HK_SESSIONS_DIR
+          value: /sessions
+        - name: HK_ARCHIVE_DIR
+          value: /hk/archive
+      image: agent:test
+      name: janitor
+      ports:
+        - containerPort: 7071
+          name: agent
+      resources:
+        limits:
+          cpu: 250m
+          memory: 512Mi
+        requests:
+          cpu: 250m
+          memory: 512Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+        readOnlyRootFilesystem: true
+      volumeMounts:
+        - mountPath: /hk/archive
+          name: archive
+        - mountPath: /sessions/24273fad4cf71c355a2a064ff852cb6f/inc1/shared
+          name: shared
+          subPath: sessions/24273fad4cf71c355a2a064ff852cb6f/inc1/shared
+        - mountPath: /sessions/24273fad4cf71c355a2a064ff852cb6f/inc2/shared
+          name: shared
+          subPath: sessions/24273fad4cf71c355a2a064ff852cb6f/inc2/shared
+  enableServiceLinks: false
+  restartPolicy: Never
+  securityContext:
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    runAsGroup: 1000
+    runAsNonRoot: true
+    runAsUser: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  terminationGracePeriodSeconds: 5
+  volumes:
+    - name: shared
+      persistentVolumeClaim:
+        claimName: hk-user-acme
+    - emptyDir:
+        sizeLimit: 2144Mi
+      name: archive
+status: {}

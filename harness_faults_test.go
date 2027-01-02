@@ -6,12 +6,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/illumination-k/hakoniwa"
+	"github.com/illumination-k/hakoniwa/internal/fake"
 	"github.com/illumination-k/hakoniwa/statestore/objstate"
 )
 
@@ -34,7 +36,13 @@ const (
 	callListSessions  = "list the sessions"
 	callGet           = "read a document"
 	callList          = "list the objects"
+	callListSnapshots = "list the snapshots"
 	callAgent         = "reach an agent"
+	callRecord        = "create a record"
+	callJanitor       = "create a janitor"
+	callPrepare       = "janitor /prepare"
+	callUpload        = "janitor /upload"
+	callClear         = "janitor /clear"
 )
 
 // faults makes calls fail.
@@ -42,6 +50,8 @@ type faults struct {
 	mu   sync.Mutex
 	next string
 	lost bool
+	// trace has the names of all calls.
+	trace []string
 	// before runs ahead of a call.
 	before map[string]func()
 	// hide makes the list of sandboxes empty.
@@ -50,6 +60,13 @@ type faults struct {
 	deaf atomic.Bool
 	// lie changes what agents answer.
 	lie atomic.Pointer[lie]
+	// repeat sends every record twice, as a storage client does that did not get
+	// the first response.
+	repeat atomic.Bool
+	// broken is the request for which janitors report an I/O error of the volume.
+	broken atomic.Value
+	// swept has the JanitorSpec.SubPaths of each janitor.
+	swept [][]string
 }
 
 // fail makes the next call of that name fail, either without an effect or,
@@ -74,6 +91,7 @@ func (f *faults) pending() bool {
 
 func (f *faults) call(name string, do func() error) error {
 	f.mu.Lock()
+	f.trace = append(f.trace, name)
 	before := f.before[name]
 	fail, lost := f.next == name, f.lost
 	if fail {
@@ -141,6 +159,20 @@ func (s faultyStates) ListSessions(ctx context.Context, namespace string) ([]str
 	return call(s.faults, callListSessions, func() ([]string, error) { return s.StateStore.ListSessions(ctx, namespace) })
 }
 
+func (s faultyStates) CreateRecord(ctx context.Context, key string, body []byte) error {
+	return s.faults.call(callRecord, func() error {
+		err := s.StateStore.(*objstate.Store).CreateRecord(ctx, key, body)
+		if err == nil && s.faults.repeat.Load() {
+			err = s.StateStore.(*objstate.Store).CreateRecord(ctx, key, body)
+		}
+		return err
+	})
+}
+
+func (s faultyStates) GetRecord(ctx context.Context, key string) ([]byte, error) {
+	return s.StateStore.(*objstate.Store).GetRecord(ctx, key)
+}
+
 type faultyBucket struct {
 	objstate.Bucket
 	faults *faults
@@ -170,7 +202,11 @@ func (o faultyObjects) Head(ctx context.Context, key string) (*hakoniwa.ObjectIn
 }
 
 func (o faultyObjects) List(ctx context.Context, prefix string) ([]hakoniwa.ObjectInfo, error) {
-	return call(o.faults, callList, func() ([]hakoniwa.ObjectInfo, error) { return o.ObjectStore.List(ctx, prefix) })
+	name := callList
+	if prefix == snapshotPrefix {
+		name = callListSnapshots
+	}
+	return call(o.faults, name, func() ([]hakoniwa.ObjectInfo, error) { return o.ObjectStore.List(ctx, prefix) })
 }
 
 func (o faultyObjects) Delete(ctx context.Context, key string) error {
@@ -179,7 +215,43 @@ func (o faultyObjects) Delete(ctx context.Context, key string) error {
 
 type faultyRuntime struct {
 	hakoniwa.Runtime
+	janitors *fake.Runtime
+	faults   *faults
+}
+
+func (r faultyRuntime) CreateJanitor(ctx context.Context, spec hakoniwa.JanitorSpec) (*hakoniwa.SandboxRef, error) {
+	r.faults.mu.Lock()
+	r.faults.swept = append(r.faults.swept, spec.SubPaths)
+	r.faults.mu.Unlock()
+	return call(r.faults, callJanitor, func() (*hakoniwa.SandboxRef, error) { return r.janitors.CreateJanitor(ctx, spec) })
+}
+
+func (r faultyRuntime) ListJanitors(ctx context.Context) ([]*hakoniwa.SandboxRef, error) {
+	return r.janitors.ListJanitors(ctx)
+}
+
+// faultyTransport makes requests to a janitor fail.
+type faultyTransport struct {
+	http.RoundTripper
 	faults *faults
+}
+
+func (t faultyTransport) RoundTrip(req *http.Request) (resp *http.Response, err error) {
+	if name := "janitor " + req.URL.Path; t.faults.broken.Load() == name {
+		recorder := httptest.NewRecorder()
+		recorder.WriteHeader(http.StatusInternalServerError)
+		_, _ = recorder.WriteString(`{"code":"io","message":"statat shared: remote I/O error"}`)
+		return recorder.Result(), nil
+	}
+	err = t.faults.call("janitor "+req.URL.Path, func() error {
+		resp, err = t.RoundTripper.RoundTrip(req) //nolint:bodyclose // returned, or closed below
+		return err
+	})
+	if err != nil && resp != nil {
+		_ = resp.Body.Close()
+		resp = nil
+	}
+	return resp, err
 }
 
 func (r faultyRuntime) CreateSandbox(ctx context.Context, spec hakoniwa.SandboxSpec) (*hakoniwa.SandboxRef, error) {
@@ -203,6 +275,9 @@ func (r faultyRuntime) AgentClient(ref *hakoniwa.SandboxRef) (client *http.Clien
 	})
 	if lie := r.faults.lie.Load(); err == nil && lie != nil {
 		client = &http.Client{Transport: lyingAgent{client.Transport, lie}}
+	}
+	if err == nil && ref.Name == hakoniwa.JanitorName(ref.Namespace) {
+		client = &http.Client{Transport: faultyTransport{client.Transport, r.faults}}
 	}
 	return client, baseURL, err
 }

@@ -121,6 +121,8 @@ func forward() (string, func(), error) {
 type session struct {
 	t  *testing.T
 	id string
+	// sharedSubPath is that of the last ensure. It is empty without shared_volume.
+	sharedSubPath string
 }
 
 func newSession(t *testing.T) *session {
@@ -182,8 +184,12 @@ func (s *session) wantError(status int, code, method, path string, body any) obj
 
 func (s *session) ensure(outcome string, body object) {
 	s.t.Helper()
-	var got struct{ Outcome, State string }
+	var got struct {
+		Outcome, State string
+		SharedSubPath  string `json:"shared_subpath"`
+	}
 	s.call(200, "PUT", "", body, &got)
+	s.sharedSubPath = got.SharedSubPath
 	if got.Outcome != outcome || got.State != "READY" {
 		s.t.Fatalf("ensure: %+v, want %s and READY", got, outcome)
 	}

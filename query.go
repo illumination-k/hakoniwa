@@ -28,7 +28,10 @@ type Session struct {
 	// Incarnation changes when a session is recreated after its data was
 	// deleted.
 	Incarnation string
-	State       State
+	// SharedSubPath is where the shared volume has the /shared/session of this
+	// incarnation. It is empty without Config.Shared.
+	SharedSubPath string
+	State         State
 	// Reason and Clean describe a suspended session; see SuspendedError.
 	Reason string
 	Clean  *bool
@@ -67,6 +70,9 @@ func (s *session) describe() *Session {
 		IdleTimeoutSeconds: rec.IdleTimeoutSeconds,
 		CreatedAt:          rec.CreatedAt,
 		LastCheckpointErr:  s.lastCheckpointErr,
+	}
+	if s.m.config.Shared != nil {
+		d.SharedSubPath = SharedSubPath(s.key, rec.Incarnation)
 	}
 	if d.State == StateSuspended {
 		d.Reason = rec.Reason

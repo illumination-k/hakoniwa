@@ -14,11 +14,13 @@ import (
 )
 
 // The layout of a user volume, and where sandboxes have the parts of it. Both are
-// a contract with whatever exchanges files with the sandboxes. Nothing deletes the
-// directories.
+// a contract with whatever exchanges files with the sandboxes. Janitors delete what
+// is in the directories of sessions, and nothing else.
 const (
+	sharedVolume = "shared" // the name of the volume in a Pod
+
 	userSharedSubPath = "user-shared" // for all sessions, which cannot write to it
-	sessionsSubPath   = "sessions"    // has <session key>/shared for every session
+	sessionsSubPath   = "sessions"    // has every hakoniwa.SharedSubPath
 
 	userSharedDir    = "/shared/user"
 	sessionSharedDir = "/shared/session"
@@ -98,11 +100,7 @@ func (c Config) userVolume(namespace string) *corev1.PersistentVolumeClaim {
 // addSharedMounts gives the sandbox its two directories of the user volume. They
 // are outside the workspace, which is all that checkpoints and restores touch.
 func addSharedMounts(pod *corev1.Pod, spec hakoniwa.SandboxSpec) {
-	const shared = "shared"
-	pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
-		Name:                  shared,
-		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: userVolumeName(spec.Namespace)},
-	})
+	pod.Spec.Volumes = append(pod.Spec.Volumes, userVolumeSource(spec.Namespace))
 	// By default, every start of a Pod changes the owner and mode of all files on
 	// a volume that supports fsGroup, which takes longer the more sessions there
 	// are. This only looks at its root. It has no effect on an emptyDir, so Pods
@@ -111,7 +109,26 @@ func addSharedMounts(pod *corev1.Pod, spec hakoniwa.SandboxSpec) {
 	container := &pod.Spec.Containers[0]
 	container.VolumeMounts = append(
 		container.VolumeMounts,
-		corev1.VolumeMount{Name: shared, MountPath: userSharedDir, SubPath: userSharedSubPath, ReadOnly: true},
-		corev1.VolumeMount{Name: shared, MountPath: sessionSharedDir, SubPath: sessionsSubPath + "/" + spec.SessionKey + "/shared"},
+		corev1.VolumeMount{Name: sharedVolume, MountPath: userSharedDir, SubPath: userSharedSubPath, ReadOnly: true},
+		corev1.VolumeMount{Name: sharedVolume, MountPath: sessionSharedDir, SubPath: hakoniwa.SharedSubPath(spec.SessionKey, spec.Incarnation)},
 	)
+}
+
+func userVolumeSource(namespace string) corev1.Volume {
+	return corev1.Volume{
+		Name:                  sharedVolume,
+		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: userVolumeName(namespace)},
+	}
+}
+
+// sharedSubPath returns what addSharedMounts gave the sandbox, or nothing.
+func sharedSubPath(pod *corev1.Pod) string {
+	for i := range pod.Spec.Containers {
+		for _, mount := range pod.Spec.Containers[i].VolumeMounts {
+			if mount.Name == sharedVolume && mount.MountPath == sessionSharedDir {
+				return mount.SubPath
+			}
+		}
+	}
+	return ""
 }

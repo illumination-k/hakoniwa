@@ -39,11 +39,14 @@ func TestSharedMounts(t *testing.T) {
 	container.VolumeMounts = append(
 		container.VolumeMounts,
 		corev1.VolumeMount{Name: "shared", MountPath: "/shared/user", SubPath: "user-shared", ReadOnly: true},
-		corev1.VolumeMount{Name: "shared", MountPath: "/shared/session", SubPath: "sessions/" + testSpec().SessionKey + "/shared"},
+		corev1.VolumeMount{Name: "shared", MountPath: "/shared/session", SubPath: "sessions/" + testSpec().SessionKey + "/inc1/shared"},
 	)
 	got := userVolumeConfig().withDefaults().pod(testSpec())
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("pod = %+v, want %+v", got, want)
+	}
+	if ref, err := newRef(got); err != nil || ref.SharedSubPath != "sessions/"+testSpec().SessionKey+"/inc1/shared" {
+		t.Errorf("ref = %+v, %v", ref, err)
 	}
 	// Checkpoints have everything below the workspace.
 	for _, mount := range got.Spec.Containers[0].VolumeMounts {
@@ -180,6 +183,19 @@ func TestCreateNeedsTheUserVolume(t *testing.T) {
 	}
 	if pods, err := client.CoreV1().Pods("sandboxes").List(t.Context(), metav1.ListOptions{}); err != nil || len(pods.Items) != 0 {
 		t.Errorf("pods = %v, %v, want none", pods, err)
+	}
+}
+
+// Otherwise all incarnations would share a directory.
+func TestSharedVolumeNeedsTheIncarnation(t *testing.T) {
+	t.Parallel()
+	client := fake.NewClientset()
+	r, err := New(client, userVolumeConfig())
+	must(t, err)
+	spec := testSpec()
+	spec.Incarnation = ""
+	if _, err := r.CreateSandbox(t.Context(), spec); err == nil || len(client.Actions()) != 0 {
+		t.Errorf("error = %v after %v, want a refusal at once", err, client.Actions())
 	}
 }
 

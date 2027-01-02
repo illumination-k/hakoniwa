@@ -54,6 +54,19 @@ func PodToken(secret []byte, sessionKey string, epoch int64) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// JanitorName returns the Pod name of the janitor of a namespace. It also takes the
+// place of the session key in its PodToken, which it cannot be mistaken for.
+func JanitorName(namespace string) string {
+	sum := sha256.Sum256([]byte(namespace))
+	return "hk-janitor-" + hex.EncodeToString(sum[:8])
+}
+
+// SharedSubPath returns where the volume of a namespace has the /shared/session of
+// one incarnation of a session.
+func SharedSubPath(sessionKey, incarnation string) string {
+	return "sessions/" + sessionKey + "/" + incarnation + "/shared"
+}
+
 // SessionPrefix returns the storage prefix of a session. It ends with "/" so
 // that listing "a" never matches "ab".
 func SessionPrefix(namespace, id string) string {

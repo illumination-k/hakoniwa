@@ -86,6 +86,8 @@ const (
 	// chunkGrace is how old a chunk without a manifest must be to count as
 	// garbage. The manifest is normally written right after the upload.
 	chunkGrace = 24 * time.Hour
+	// archiveGrace is the same for the archive of a snapshot without metadata.
+	archiveGrace = 24 * time.Hour
 	// orphanGrace is how long a sandbox without a state record is left alone
 	// after it was first seen, and orphanAlarm how many of them are suspicious if
 	// they are also the majority.

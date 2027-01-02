@@ -390,3 +390,32 @@ func TestInterruptedDeleteSessionKeepsLatestState(t *testing.T) {
 		t.Errorf("LoadState = %+v, %v, want rev %d", rec, err, revs)
 	}
 }
+
+// Records are create-only, and nothing else is within reach.
+func TestRecords(t *testing.T) {
+	store := fake.NewStore()
+	t.Cleanup(store.Close)
+	states := objstate.New(store)
+	const key = hakoniwa.InternalPrefix + "x/y.json"
+	if _, err := states.GetRecord(t.Context(), key); !errors.Is(err, hakoniwa.ErrNotFound) {
+		t.Errorf("error = %v, want ErrNotFound", err)
+	}
+	if err := states.CreateRecord(t.Context(), key, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := states.CreateRecord(t.Context(), key, []byte("second")); !errors.Is(err, hakoniwa.ErrConflict) {
+		t.Errorf("error = %v, want ErrConflict", err)
+	}
+	if body, err := states.GetRecord(t.Context(), key); err != nil || string(body) != "first" {
+		t.Errorf("record = %q, %v", body, err)
+	}
+	if namespaces, err := states.ListNamespaces(t.Context()); err != nil || len(namespaces) != 0 {
+		t.Errorf("namespaces = %q, %v", namespaces, err)
+	}
+	if err := states.CreateRecord(t.Context(), "acme/s-x/state/0000000001.json", nil); !errors.Is(err, hakoniwa.ErrInvalidArgument) {
+		t.Errorf("error = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := states.GetRecord(t.Context(), "acme/s-x/state/0000000001.json"); !errors.Is(err, hakoniwa.ErrInvalidArgument) {
+		t.Errorf("error = %v, want ErrInvalidArgument", err)
+	}
+}

@@ -67,7 +67,7 @@ type Runtime interface {
 ### 識別子と命名
 
 - `namespace`＝呼び出し側システム（認証から決定）。`session_id`＝呼び出し側が決める外部識別子（`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`、大小文字区別あり、`..` 不可）。ID に個人情報・秘密を入れないことは呼び出し側の契約。
-- Pod 名と対応付けは決定的導出：`session_key = SHA-256(namespace + "/" + id)` の先頭32桁（128bit）、Pod 名は `hk-<session_key>-e<epoch>`。Pod ラベルは `hakoniwa.io/session-key` と `hakoniwa.io/instance`（導入単位の ID）のみで、epoch と namespace はアノテーションに置く。生 ID はどこにも載せない。
+- Pod 名と対応付けは決定的導出：`session_key = SHA-256(namespace + "/" + id)` の先頭32桁（128bit）、Pod 名は `hk-<session_key>-e<epoch>`。sandbox の Pod ラベルは `hakoniwa.io/session-key` と `hakoniwa.io/instance`（導入単位の ID）のみで、epoch と namespace はアノテーションに置く。生 ID はどこにも載せない。
 - ストレージプレフィックスは `<namespace>/s-<session_id>/`。世代の中身は `gens/<gen>-<op_id>.<番号>`（チャンク。複数の世代が共有する）、そのコミット記録はマニフェスト `gens/<gen>.json`。
 - Hakoniwa が発行する ID（`op_id`、`exec_id`、`incarnation`）は UUIDv7（`op_`／`exec_` の接頭辞付き。呼び出し側が指定する `exec_id` は任意の形式）。時刻順に並ぶのはログを読むためで、順序の正は番号とする。`gen`／`rev`／`epoch` は連番のままにする：同じ番号への条件付き作成が競合することが、二重の書き手の検出そのものだからである。
 - バケット直下の `_hakoniwa/instance.json` に導入単位の ID を置く。初回起動時に条件付き作成し、以後は設定と食い違えば起動しない。自分の ID のラベルを持つ Pod だけを照合・削除の対象にする。
@@ -105,6 +105,18 @@ pod_lost の `clean` は「head 確定後に開始された exec がなければ
 ### 孤立 Pod
 
 状態レコードのない Pod は、初回検出から10分保留してから削除する（検出時刻はメモリのみ）。孤立 Pod が5個以上かつ全 Pod の過半数なら、バケットの設定ミスを疑い、その回の Pod の自動削除をすべて止めてエラーログを出す。
+
+### session shared の後始末（snapshot の GC 以外は shared_volume 有効時のみ）
+
+- `/shared/session` の実体は共有ボリュームの `sessions/<session_key>/<incarnation>/shared`。再作成したセッションは常に空から始まる。
+- destroy は終了を記録する**前に** `_hakoniwa/pending-sweeps/<namespace>/<session_key>/<incarnation>.json` を作る。直後に落ちても dir の存在を忘れない。
+- 掃除の対象は、pending の incarnation が現行と一致しないもの（purge 済み、または再作成済み）だけ。保持期間中は再接続できるので触らない。incarnation は再利用されないため、一度対象になったものが戻ることはない。その incarnation をマウントした Pod が残っている間も待つ。
+- janitor（namespace ごとに1個の Pod）が archive 化とアップロードを行い、coordinator が検証してメタデータ `.json` を書く。**`.json` が snapshot のコミット**であり、削除は必ずその後。`.json` がある pending の再試行は snapshot を作り直さず、検証と削除だけを行う（途中まで消えた dir で正しい snapshot を潰さないため）。
+- janitor は対象の `shared` を1つずつ subPath で直接マウントする（1 Pod あたり最大50個）。セッション Pod と同じ形なので、kubelet が作った親ディレクトリを janitor の UID で辿る必要がなく、対象外のディレクトリも見えない。マウントポイント自身は消せないため、削除するのは中身だけで、空の `<incarnation>/shared` は残る。
+- archive のパスは試行ごとに固有（`<incarnation>-<op_id>.tar.zst`）で、確定したものは `.json` の `archive_path` が指す。アップロード前に何も消さないので、旧リーダーの遅延した操作が新リーダーの snapshot を壊すことはない。`.json` の作成が競合し、`op_id` が自分のものでなければ、他の書き手がいるとみなして停止する（fence）。
+- 失敗は試行ごとのオブジェクトで数え、上限超過かサイズ超過で dead-letter にする。インフラ側の失敗（janitor の起動失敗、共有ボリュームの EIO / EREMOTEIO / ESTALE など）は数えず、次の掃除でやり直す。snapshot は `_hakoniwa/shared-snapshots/` に置き、保持期限を過ぎたら `.json`、`.tar.zst` の順に消す。`.json` のない archive は未コミットのゴミとして24h後に消す。この GC は ObjectStore だけに依存し、shared_volume が無効でも動く。
+- janitor の Pod 名は namespace ごとに固定だが、epoch とトークンは起動ごとに一意。停止時に消すのは自分が起動した Pod だけ。
+- このために必要な操作（`_hakoniwa/` 配下のレコード作成・読み取り、janitor の作成・列挙）は3つの interface に含めず、有効時だけ実装側に要求する。
 
 ### 信頼モデル
 

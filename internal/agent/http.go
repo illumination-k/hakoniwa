@@ -38,11 +38,16 @@ func (a *Agent) Handler() http.Handler {
 		return struct{}{}, a.restore(ctx, req)
 	}))
 
+	return authenticated(a.config.Credentials, signed)
+}
+
+// authenticated serves signed to requests with the credentials only.
+func authenticated(credentials agentapi.Credentials, signed http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	// Kubernetes probes cannot sign, and this reveals nothing.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { respond(w, http.StatusOK, struct{}{}) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if !a.config.Credentials.Verify(r.Header) {
+		if !credentials.Verify(r.Header) {
 			fail(w, &agentapi.Error{Status: http.StatusUnauthorized, Code: agentapi.CodeUnauthorized, Message: "not signed for this sandbox"})
 			return
 		}

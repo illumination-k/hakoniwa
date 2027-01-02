@@ -9,6 +9,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
+
+	"github.com/illumination-k/hakoniwa"
 )
 
 func load(t *testing.T, file string, env map[string]string) (*config, error) {
@@ -85,6 +87,48 @@ func TestSharedVolume(t *testing.T) {
 	}
 }
 
+func TestSharedSweep(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		file string
+		env  map[string]string
+		want hakoniwa.SharedConfig
+		// retention is that of snapshots, in days.
+		retention int
+	}{
+		{file: "{}", want: hakoniwa.SharedConfig{SweepInterval: time.Hour}, retention: 30},
+		{file: "shared_sweep_interval: 0", want: hakoniwa.SharedConfig{}, retention: 30},
+		{
+			file: "{shared_sweep_interval: 90m, shared_snapshot_retention_days: 7, shared_snapshot_max_bytes: 5, shared_sweep_parallel: 3, shared_sweep_max_attempts: 4}",
+			want: hakoniwa.SharedConfig{SweepInterval: 90 * time.Minute, SnapshotBytes: 5, Parallel: 3, MaxAttempts: 4},
+
+			retention: 7,
+		},
+		{
+			file: "shared_sweep_interval: 0",
+			env:  map[string]string{"HAKONIWA_SHARED_SWEEP_INTERVAL": "2s"},
+			want: hakoniwa.SharedConfig{SweepInterval: 2 * time.Second},
+
+			retention: 30,
+		},
+	} {
+		c, err := load(t, test.file, test.env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.shared() != nil {
+			t.Errorf("%s: sweeps without the shared volume", test.file)
+		}
+		if got, want := c.snapshotRetention(), time.Duration(test.retention)*24*time.Hour; got != want {
+			t.Errorf("%s: snapshots are kept for %s without the shared volume, want %s", test.file, got, want)
+		}
+		c.SharedVolume = true
+		if got := c.shared(); *got != test.want {
+			t.Errorf("%s: %+v, want %+v", test.file, *got, test.want)
+		}
+	}
+}
+
 func TestInvalidConfig(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -95,6 +139,11 @@ func TestInvalidConfig(t *testing.T) {
 		"unknown storage": {file: "storage: gcs"},
 		"negative":        {file: "max_generations: -1"},
 		"removed setting": {file: "workspace_backing: user_volume"},
+		"no unit":         {file: "shared_sweep_interval: 30"},
+		"negative sweep":  {file: "shared_sweep_interval: -1h"},
+		"no retention":    {file: "shared_snapshot_retention_days: 0"},
+		"long retention":  {file: "shared_snapshot_retention_days: 99999999999"},
+		"bad variable":    {env: map[string]string{"HAKONIWA_SHARED_SWEEP_INTERVAL": "often"}},
 		"not a switch":    {file: "shared_volume: sometimes"},
 		"few generations": {file: "{max_workspace_bytes: 1000, max_generation_bytes: 2999}"},
 		"large workspace": {file: "max_workspace_bytes: 19327352832"},

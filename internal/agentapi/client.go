@@ -103,6 +103,31 @@ func (c *Client) Restore(ctx context.Context, req RestoreRequest) error {
 	return c.call(ctx, http.MethodPost, "/restore", req, nil)
 }
 
+// PrepareSnapshot makes a janitor archive a directory.
+func (c *Client) PrepareSnapshot(ctx context.Context, req SnapshotRequest) (*SnapshotResponse, error) {
+	var resp SnapshotResponse
+	if err := c.call(ctx, http.MethodPost, "/prepare", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// UploadSnapshot makes a janitor upload the archive it prepared.
+func (c *Client) UploadSnapshot(ctx context.Context, req SnapshotUploadRequest) error {
+	return c.call(ctx, http.MethodPost, "/upload", req, nil)
+}
+
+// ClearShared makes a janitor delete what is in a directory. It succeeds if there is none.
+func (c *Client) ClearShared(ctx context.Context, dir SharedDir) error {
+	return c.call(ctx, http.MethodPost, "/clear", dir, nil)
+}
+
+// DiscardSnapshot makes a janitor delete the archive it prepared, uploaded or
+// not. It succeeds if there is none.
+func (c *Client) DiscardSnapshot(ctx context.Context) error {
+	return c.call(ctx, http.MethodPost, "/discard", nil, nil)
+}
+
 func (c *Client) call(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader = http.NoBody
 	if in != nil {
