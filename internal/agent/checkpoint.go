@@ -6,17 +6,20 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/illumination-k/hakoniwa/archive"
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
-	"github.com/illumination-k/hakoniwa/internal/archive"
 )
+
+// excludeSet is the name under which manifests record archive.SecretsPatterns.
+const excludeSet = "secrets"
 
 // prepare archives the quiescent workspace.
 func (a *Agent) prepare(ctx context.Context, req agentapi.PrepareRequest) (*agentapi.PrepareResponse, error) {
 	if !agentapi.ValidID(req.OpID) {
 		return nil, badRequest("op_id is missing or malformed")
 	}
-	if req.MaxBytes <= 0 {
-		return nil, badRequest("max_bytes must be positive")
+	if req.MaxBytes <= 0 || req.MaxFiles <= 0 {
+		return nil, badRequest("max_bytes and max_files must be positive")
 	}
 	if resp, err := a.beginPrepare(req.OpID); resp != nil || err != nil {
 		return resp, err
@@ -25,7 +28,11 @@ func (a *Agent) prepare(ctx context.Context, req agentapi.PrepareRequest) (*agen
 	if err := a.stopProcesses(ctx); err != nil {
 		return nil, err
 	}
-	file, err := archive.Create(ctx, a.config.WorkspaceDir, a.config.ArchiveDir, req.MaxBytes)
+	file, err := archive.Create(ctx, a.config.WorkspaceDir, a.config.ArchiveDir, archive.Options{
+		MaxBytes: req.MaxBytes,
+		MaxFiles: req.MaxFiles,
+		Patterns: archive.SecretsPatterns(),
+	})
 	if err != nil {
 		return nil, archiveError(err)
 	}
@@ -57,7 +64,7 @@ func describe(file *archive.File) *agentapi.PrepareResponse {
 		Content: agentapi.ArchiveContent{
 			Roots:           []string{archive.Root},
 			FileCount:       file.FileCount,
-			ExcludesApplied: []string{archive.ExcludeSet},
+			ExcludesApplied: []string{excludeSet},
 		},
 	}
 }
@@ -110,7 +117,7 @@ func (a *Agent) finish(opID string) error {
 // archiveError maps errors of package archive to the protocol.
 func archiveError(err error) error {
 	switch {
-	case errors.Is(err, archive.ErrTooLarge):
+	case errors.Is(err, archive.ErrTooLarge), errors.Is(err, archive.ErrTooManyFiles), errors.Is(err, archive.ErrFileTooLarge):
 		return tooLarge(err.Error())
 	case errors.Is(err, archive.ErrInvalid):
 		return corrupt(err.Error())

@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/illumination-k/hakoniwa/archive"
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
-	"github.com/illumination-k/hakoniwa/internal/archive"
 )
 
 // Config configures an Agent. All fields are required except Env.

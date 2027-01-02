@@ -18,20 +18,19 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/illumination-k/hakoniwa/internal/archive"
-	"github.com/illumination-k/hakoniwa/internal/proptest"
+	"github.com/illumination-k/hakoniwa/archive"
 )
 
 const limit = 10 << 20
 
-func must(t proptest.TB, err error) {
+func must(t testTB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-func write(t proptest.TB, dir, name, content string) {
+func write(t testTB, dir, name, content string) {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	must(t, os.MkdirAll(filepath.Dir(path), 0o750))
@@ -43,32 +42,33 @@ func chmod(path string, mode fs.FileMode) error {
 	return os.Chmod(path, mode) //nolint:gosec // any mode is fine in a test directory
 }
 
-func read(t proptest.TB, path string) []byte {
+func read(t testTB, path string) []byte {
 	t.Helper()
 	content, err := os.ReadFile(path) //nolint:gosec // test files
 	must(t, err)
 	return content
 }
 
-func create(t proptest.TB, dir string) *archive.File {
+// create leaves out secrets, as Hakoniwa does.
+func create(t testTB, dir string) *archive.File {
 	t.Helper()
-	file, err := archive.Create(t.Context(), dir, t.TempDir(), limit)
+	file, err := archive.Create(t.Context(), dir, t.TempDir(), archive.Options{MaxBytes: limit, Patterns: archive.SecretsPatterns()})
 	must(t, err)
 	return file
 }
 
-func extract(t proptest.TB, file *archive.File) string {
+func extract(t testTB, file *archive.File) string {
 	t.Helper()
 	r, err := os.Open(file.Path)
 	must(t, err)
 	defer func() { _ = r.Close() }()
 	dir := t.TempDir()
-	must(t, archive.Extract(t.Context(), r, dir, limit))
+	must(t, archive.Extract(t.Context(), r, dir, archive.Options{MaxBytes: limit}))
 	return dir
 }
 
 // tree describes everything below dir that an archive keeps.
-func tree(t proptest.TB, dir string) []string {
+func tree(t testTB, dir string) []string {
 	t.Helper()
 	var entries []string
 	must(t, filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
@@ -216,12 +216,12 @@ func TestExcludesSecretsAndSpecialFiles(t *testing.T) {
 func TestCreateFailureLeavesNoFile(t *testing.T) {
 	dir, temp := t.TempDir(), t.TempDir()
 	write(t, dir, "big", strings.Repeat("x", 100_000))
-	if _, err := archive.Create(t.Context(), dir, temp, 50_000); !errors.Is(err, archive.ErrTooLarge) {
+	if _, err := archive.Create(t.Context(), dir, temp, archive.Options{MaxBytes: 50_000}); !errors.Is(err, archive.ErrTooLarge) {
 		t.Errorf("error = %v, want ErrTooLarge", err)
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := archive.Create(canceled, dir, temp, limit); !errors.Is(err, context.Canceled) {
+	if _, err := archive.Create(canceled, dir, temp, archive.Options{MaxBytes: limit}); !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want context.Canceled", err)
 	}
 	if got := tree(t, temp); len(got) != 0 {
@@ -235,14 +235,14 @@ func TestLimitIsSymmetric(t *testing.T) {
 	write(t, dir, "a/file", strings.Repeat("x", 3000))
 	size := int64(512)
 	for ; ; size += 512 {
-		file, err := archive.Create(t.Context(), dir, t.TempDir(), size)
+		file, err := archive.Create(t.Context(), dir, t.TempDir(), archive.Options{MaxBytes: size})
 		if errors.Is(err, archive.ErrTooLarge) {
 			continue
 		}
 		must(t, err)
 		content := read(t, file.Path)
-		must(t, archive.Extract(t.Context(), bytes.NewReader(content), t.TempDir(), size))
-		if err := archive.Extract(t.Context(), bytes.NewReader(content), t.TempDir(), size-1); !errors.Is(err, archive.ErrTooLarge) {
+		must(t, archive.Extract(t.Context(), bytes.NewReader(content), t.TempDir(), archive.Options{MaxBytes: size}))
+		if err := archive.Extract(t.Context(), bytes.NewReader(content), t.TempDir(), archive.Options{MaxBytes: size - 1}); !errors.Is(err, archive.ErrTooLarge) {
 			t.Errorf("error below the limit = %v, want ErrTooLarge", err)
 		}
 		return
@@ -310,7 +310,7 @@ func TestExtractRejectsMaliciousArchives(t *testing.T) {
 			parent := t.TempDir()
 			workspace := filepath.Join(parent, "workspace")
 			must(t, os.Mkdir(workspace, 0o750))
-			err := archive.Extract(t.Context(), bytes.NewReader(pack(t, headers...)), workspace, limit)
+			err := archive.Extract(t.Context(), bytes.NewReader(pack(t, headers...)), workspace, archive.Options{MaxBytes: limit})
 			if !errors.Is(err, archive.ErrInvalid) {
 				t.Errorf("error = %v, want ErrInvalid", err)
 			}
@@ -339,7 +339,7 @@ func TestExtractRejectsBombs(t *testing.T) {
 		"many empty files": pack(t, many...),
 		"sparse file":      sparseBomb(t),
 	} {
-		if err := archive.Extract(t.Context(), bytes.NewReader(content), t.TempDir(), 100_000); !errors.Is(err, archive.ErrTooLarge) {
+		if err := archive.Extract(t.Context(), bytes.NewReader(content), t.TempDir(), archive.Options{MaxBytes: 100_000}); !errors.Is(err, archive.ErrTooLarge) {
 			t.Errorf("%s: error = %v, want ErrTooLarge", name, err)
 		}
 	}
@@ -396,7 +396,7 @@ func TestExtractRejectsDamage(t *testing.T) {
 		"truncated": content[:len(content)-10],
 		"bit flip":  flipped,
 	} {
-		err := archive.Extract(t.Context(), bytes.NewReader(damaged), t.TempDir(), limit)
+		err := archive.Extract(t.Context(), bytes.NewReader(damaged), t.TempDir(), archive.Options{MaxBytes: limit})
 		if !errors.Is(err, archive.ErrInvalid) {
 			t.Errorf("%s: error = %v, want ErrInvalid", name, err)
 		}

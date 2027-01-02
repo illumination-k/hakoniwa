@@ -12,8 +12,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/illumination-k/hakoniwa/archive"
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
-	"github.com/illumination-k/hakoniwa/internal/archive"
 )
 
 func newStorageClient() *http.Client {

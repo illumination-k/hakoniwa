@@ -21,3 +21,14 @@ updates:
     groups:
       gomod-minor-patch:
         update-types: ["minor", "patch"]
+
+  - package-ecosystem: "gomod"
+    directory: "/archive"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+    groups:
+      gomod-minor-patch:
+        update-types: ["minor", "patch"]

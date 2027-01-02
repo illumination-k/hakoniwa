@@ -14,11 +14,9 @@ import (
 
 	"golang.org/x/sys/unix"
 	"pgregory.net/rapid"
-
-	"github.com/illumination-k/hakoniwa/internal/proptest"
 )
 
-// secrets are examples of names that are excluded, with everything below them.
+// secrets are examples of names that SecretsPatterns excludes, with everything below them.
 var secrets = []string{".env", ".ssh"}
 
 // names has bytes that are awkward in archives, including invalid UTF-8. They
@@ -39,7 +37,7 @@ var contents = rapid.Custom(func(t *rapid.T) []byte {
 // randomTree fills a new directory with files, directories and links. The
 // owner can read everything, which archiving requires.
 func randomTree(t *rapid.T) string {
-	tb := proptest.Wrap(t)
+	tb := wrap(t)
 	root := tb.TempDir()
 	dirs := []string{root}
 	var files []string
@@ -80,7 +78,7 @@ func randomTree(t *rapid.T) string {
 
 // makeDeletable has an effect at the end: a directory can only be emptied by
 // its owner if it is writable.
-func makeDeletable(t proptest.TB, root string) {
+func makeDeletable(t testTB, root string) {
 	t.Cleanup(func() {
 		must(t, filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || !entry.IsDir() {
@@ -93,7 +91,7 @@ func makeDeletable(t proptest.TB, root string) {
 
 // kept is tree without what is excluded. Files with several names also tell the
 // first one. So this is what the restored tree must look like.
-func kept(t proptest.TB, dir string) (entries []string, files int64) {
+func kept(t testTB, dir string) (entries []string, files int64) {
 	t.Helper()
 	first := map[uint64]string{}
 	for _, line := range tree(t, dir) {
@@ -122,7 +120,7 @@ func kept(t proptest.TB, dir string) (entries []string, files int64) {
 func TestPropertyRoundTrip(t *testing.T) {
 	t.Parallel()
 	rapid.Check(t, func(t *rapid.T) {
-		tb := proptest.Wrap(t)
+		tb := wrap(t)
 		dir := randomTree(t)
 		file := create(tb, dir)
 		restored := extract(tb, file)
@@ -146,7 +144,7 @@ func TestPropertyRoundTrip(t *testing.T) {
 // symlinks, and the access times of files. The modification times of files are
 // part of the archive.
 func stir(t *rapid.T, dir string) {
-	tb := proptest.Wrap(t)
+	tb := wrap(t)
 	draw := func(what string) unix.Timespec {
 		return unix.Timespec{Sec: rapid.Int64Range(0, 1<<31-1).Draw(t, what)}
 	}
@@ -167,7 +165,7 @@ func stir(t *rapid.T, dir string) {
 func TestPropertyDeterministic(t *testing.T) {
 	t.Parallel()
 	rapid.Check(t, func(t *rapid.T) {
-		tb := proptest.Wrap(t)
+		tb := wrap(t)
 		first := create(tb, randomTree(t))
 		restored := extract(tb, first)
 		makeDeletable(tb, restored)

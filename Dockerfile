@@ -3,7 +3,8 @@
 # sandbox (what commands run in) and server (the default).
 FROM golang:1.27.5-bookworm AS build
 WORKDIR /src
-COPY go.mod go.sum ./
+COPY go.mod go.sum go.work ./
+COPY archive/go.mod archive/go.sum ./archive/
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/ ./cmd/hakoniwa ./cmd/hk-agent

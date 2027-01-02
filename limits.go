@@ -9,6 +9,14 @@ import (
 type Limits struct {
 	// WorkspaceBytes limits the uncompressed size of a checkpoint (2 GiB).
 	WorkspaceBytes int64
+	// WorkspaceFiles limits the entries of a checkpoint: files, directories,
+	// symlinks and hard links (1,000,000). ManifestContent.FileCount does not count
+	// directories, but each of them costs as much as an empty file. It is a sanity bound against runaway programs and crafted
+	// archives, not meant to be reached in practice: even several large
+	// node_modules have some 100,000 files. WorkspaceBytes alone would allow about
+	// 4 million empty entries (2 GiB in tar headers of 512 bytes), each of which
+	// costs an inode on the node and memory in the agent.
+	WorkspaceFiles int64
 	// Generations (50) and GenerationBytes (20 GiB) limit what is kept per
 	// session. Older generations are deleted to stay below them.
 	Generations     int
@@ -35,6 +43,7 @@ type Limits struct {
 func (l Limits) withDefaults() Limits {
 	return Limits{
 		WorkspaceBytes:    cmp.Or(l.WorkspaceBytes, 2<<30),
+		WorkspaceFiles:    cmp.Or(l.WorkspaceFiles, 1_000_000),
 		Generations:       cmp.Or(l.Generations, 50),
 		GenerationBytes:   cmp.Or(l.GenerationBytes, 20<<30),
 		Sandboxes:         cmp.Or(l.Sandboxes, 20),

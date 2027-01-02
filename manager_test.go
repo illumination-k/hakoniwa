@@ -472,6 +472,17 @@ func TestWorkspaceLimit(t *testing.T) {
 	}
 }
 
+func TestWorkspaceFilesLimit(t *testing.T) {
+	t.Parallel()
+	e := newLimitedEnv(t, hakoniwa.Limits{WorkspaceFiles: 2})
+	e.create()
+	e.run("touch a b c")
+	_, err := e.Checkpoint(t.Context(), ns, id, hakoniwa.CheckpointRequest{})
+	wantErr(t, err, hakoniwa.ErrQuotaExceeded)
+	e.run("rm c")
+	e.checkpoint(1)
+}
+
 func TestCorruptGeneration(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

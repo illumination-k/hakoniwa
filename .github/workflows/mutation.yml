@@ -37,7 +37,7 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           # Not the key of CI Go, whose cache also has what its linters need.
-          key: "${{ runner.os }}-mutation-go-${{ hashFiles('go.sum') }}"
+          key: "${{ runner.os }}-mutation-go-${{ hashFiles('go.sum', 'archive/go.sum') }}"
           restore-keys: |
             ${{ runner.os }}-mutation-go-
             ${{ runner.os }}-go-

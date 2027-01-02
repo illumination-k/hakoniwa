@@ -21,6 +21,9 @@ What it builds on:
 - **Storage**: S3-compatible object storage. No database is needed and no
   cloud-specific service is assumed.
 
+The archive format is a Go module of its own in [archive/](archive/README.md)
+(`github.com/illumination-k/hakoniwa/archive`), usable without the rest.
+
 The full design is in [docs/DESIGN.md](docs/DESIGN.md) (Japanese).
 
 ## Scope of v1
@@ -191,18 +194,19 @@ URLs; it has no storage credentials. What callers should know:
 Values marked with a setting can be changed in the server configuration; the
 library has them in `hakoniwa.Limits`.
 
-| Limit                           | Default               | Setting                                   | When exceeded             |
-| ------------------------------- | --------------------- | ----------------------------------------- | ------------------------- |
-| running sandboxes per namespace | 20                    | `max_sandboxes`                           | 429 for starting one      |
-| lifetime of a sandbox           | 24 h                  | `sandbox_lifetime_seconds`                | suspended                 |
-| idle timeout                    | 30 min (5 min to 4 h) | `min_idle_timeout_seconds`                | suspended                 |
-| uncompressed checkpoint         | 2 GiB                 | `max_workspace_bytes`                     | 429 for the checkpoint    |
-| generations per session         | 50 and 20 GiB         | `max_generations`, `max_generation_bytes` | old ones are deleted      |
-| environment of a session        | 256 variables, 32 KiB |                                           | 400                       |
-| environment of an exec          | 256 variables, 32 KiB |                                           | 400                       |
-| labels                          | 16, 4 KiB             |                                           | 400                       |
-| exec                            | 1 at a time, 30 min   |                                           | 409; stopped              |
-| output and input of an exec     | 1 MiB per stream      |                                           | only the end is kept; 400 |
+| Limit                                 | Default               | Setting                                   | When exceeded             |
+| ------------------------------------- | --------------------- | ----------------------------------------- | ------------------------- |
+| running sandboxes per namespace       | 20                    | `max_sandboxes`                           | 429 for starting one      |
+| lifetime of a sandbox                 | 24 h                  | `sandbox_lifetime_seconds`                | suspended                 |
+| idle timeout                          | 30 min (5 min to 4 h) | `min_idle_timeout_seconds`                | suspended                 |
+| uncompressed checkpoint               | 2 GiB                 | `max_workspace_bytes`                     | 429 for the checkpoint    |
+| files and directories in a checkpoint | 1,000,000             | `max_workspace_files`                     | 429 for the checkpoint    |
+| generations per session               | 50 and 20 GiB         | `max_generations`, `max_generation_bytes` | old ones are deleted      |
+| environment of a session              | 256 variables, 32 KiB |                                           | 400                       |
+| environment of an exec                | 256 variables, 32 KiB |                                           | 400                       |
+| labels                                | 16, 4 KiB             |                                           | 400                       |
+| exec                                  | 1 at a time, 30 min   |                                           | 409; stopped              |
+| output and input of an exec           | 1 MiB per stream      |                                           | only the end is kept; 400 |
 
 `max_sandboxes` applies whenever a sandbox is started: to create, reattach,
 resume or restore a session. The sandbox that a restore replaces does not count.
@@ -294,12 +298,12 @@ go run ./cmd/hakoniwa version
 ### Verification
 
 - **Property tests** with [rapid](https://pgregory.net/rapid) are part of
-  `go test ./...`. They compare a `Manager` with a model over random operations
+  `mise run test`. They compare a `Manager` with a model over random operations
   on a session (`property_test.go`), and check that archives of random trees are
-  deterministic and can be restored (`internal/archive`). A failure prints the
+  deterministic and can be restored (`archive`). A failure prints the
   flags that reproduce it; `-rapid.checks=1000` searches longer.
 - **Mutation tests** with [mutrim](https://github.com/illumination-k/mutrim) show
-  which changes to the root package, `statestore/objstate` and `internal/archive`
+  which changes to the root package, `statestore/objstate` and `archive`
   no test notices. They are informational: CI runs them weekly and on demand, not
   for pull requests, and no score fails the job. To run them locally, which is
   slow, use the task below. It prints a JSON summary and writes the details to
