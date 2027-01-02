@@ -167,16 +167,6 @@ func (s *session) takeOver(ctx context.Context, ref *SandboxRef) (execID string,
 	}
 }
 
-func (s *session) agentStatus(ctx context.Context, ref *SandboxRef) (*agentapi.Status, error) {
-	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
-	defer cancel()
-	agent, err := s.agent(ref)
-	if err != nil {
-		return nil, err
-	}
-	return agent.Status(ctx)
-}
-
 // followExec makes an exec that is already running the current operation. It
 // requires s.mu.
 func (s *session) followExec(ctx context.Context, execID string) {

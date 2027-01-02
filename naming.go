@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"uuid"
 )
 
 var (
@@ -84,4 +85,22 @@ func ManifestPath(gen int64) string {
 // archive use Manifest.Archive.Path instead; the file name is not a contract.
 func ArchivePath(gen int64, opID string) string {
 	return fmt.Sprintf("gens/%010d-%s.tar.zst", gen, opID)
+}
+
+const opIDPrefix = "op_"
+
+// newID returns a new ID. IDs sort by their time of creation, which is only
+// meant for reading logs: the order of anything durable is that of its number.
+func newID(prefix string) string { return prefix + uuid.NewV7().String() }
+
+// validateNewID checks that id has the form that newID gives it.
+func validateNewID(prefix, id string) error {
+	text, ok := strings.CutPrefix(id, prefix)
+	parsed, err := uuid.Parse(text)
+	// Parse accepts other notations of a UUID, too. The version is the upper half
+	// of byte 6.
+	if !ok || err != nil || parsed.String() != text || parsed[6]>>4 != 7 {
+		return fmt.Errorf("%q is not a version 7 UUID with prefix %q", id, prefix)
+	}
+	return nil
 }

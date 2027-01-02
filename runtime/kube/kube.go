@@ -21,7 +21,7 @@ import (
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 
 	"github.com/illumination-k/hakoniwa"
-	"github.com/illumination-k/hakoniwa/internal/agentapi"
+	"github.com/illumination-k/hakoniwa/runtime/agentboot"
 )
 
 // Config describes the Pods. Fields other than the images, the namespace and the
@@ -186,18 +186,10 @@ func (r *Runtime) CreateSandbox(ctx context.Context, spec hakoniwa.SandboxSpec) 
 	}
 }
 
-// probe returns nil if the agent of this very sandbox answers and accepts the
-// token.
 func (r *Runtime) probe(ctx context.Context, ref *hakoniwa.SandboxRef, token string) error {
-	client, baseURL, err := r.AgentClient(ref)
-	if err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	credentials := agentapi.Credentials{Token: token, SessionKey: ref.SessionKey, Epoch: ref.Epoch}
-	_, err = agentapi.NewClient(client, baseURL, credentials).Status(ctx)
-	return err
+	return agentboot.Probe(ctx, r, ref, token)
 }
 
 // DeleteSandbox implements hakoniwa.Runtime. It does not wait for the end of

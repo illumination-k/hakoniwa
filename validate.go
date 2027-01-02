@@ -6,31 +6,14 @@ import (
 	"io/fs"
 	"regexp"
 	"strings"
-	"uuid"
+
+	"github.com/illumination-k/hakoniwa/internal/agentapi"
 )
 
 // maxNumber is the largest number that fits the ten-digit paths.
 const maxNumber = 9_999_999_999
 
-const opIDPrefix = "op_"
-
 var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-// newID returns a new ID. IDs sort by their time of creation, which is only
-// meant for reading logs: the order of anything durable is that of its number.
-func newID(prefix string) string { return prefix + uuid.NewV7().String() }
-
-// validateNewID checks that id has the form that newID gives it.
-func validateNewID(prefix, id string) error {
-	text, ok := strings.CutPrefix(id, prefix)
-	parsed, err := uuid.Parse(text)
-	// Parse accepts other notations of a UUID, too. The version is the upper half
-	// of byte 6.
-	if !ok || err != nil || parsed.String() != text || parsed[6]>>4 != 7 {
-		return fmt.Errorf("%q is not a version 7 UUID with prefix %q", id, prefix)
-	}
-	return nil
-}
 
 // Validate checks everything about a manifest that can be told from itself.
 // Stores have to call it before they write a manifest, as it can never be
@@ -107,4 +90,43 @@ func validateOwner(namespace, sessionID, incarnation, opID string) error {
 		return fmt.Errorf("op_id: %w", err)
 	}
 	return nil
+}
+
+var envNamePattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
+// validateSize bounds what ends up in every state record.
+func validateSize(what string, m map[string]string, maxCount, maxBytes int) error {
+	size := 0
+	for name, value := range m {
+		size += len(name) + len(value)
+	}
+	if len(m) > maxCount || size > maxBytes {
+		return fmt.Errorf("%w: %s has %d entries and %d bytes, the limits are %d and %d", ErrInvalidArgument, what, len(m), size, maxCount, maxBytes)
+	}
+	return nil
+}
+
+// validateEnv refuses what no process could get, and bounds the rest.
+func validateEnv(env map[string]string) error {
+	if err := validateSize("environment", env, maxEnvCount, maxEnvBytes); err != nil {
+		return err
+	}
+	for name, value := range env {
+		if !envNamePattern.MatchString(name) || strings.ContainsRune(value, 0) {
+			return fmt.Errorf("%w: environment variable %q", ErrInvalidArgument, name)
+		}
+	}
+	return nil
+}
+
+// validateSpecEnv also refuses the variables of the agent. By the time a Runtime
+// would notice any of this, the session exists and its spec cannot be changed
+// anymore.
+func validateSpecEnv(env map[string]string) error {
+	for name := range env {
+		if strings.HasPrefix(name, agentapi.EnvPrefix) {
+			return fmt.Errorf("%w: environment variable %q is reserved", ErrInvalidArgument, name)
+		}
+	}
+	return validateEnv(env)
 }

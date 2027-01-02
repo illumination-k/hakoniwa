@@ -16,6 +16,7 @@ linters:
     - asciicheck
     - bidichk
     - bodyclose
+    - depguard
     - errcheck
     - errorlint
     - gocritic
@@ -34,6 +35,26 @@ linters:
     - unused
 
   settings:
+    depguard:
+      rules:
+        # SDKs only reach those who import the package that needs them.
+        core:
+          list-mode: strict
+          files:
+            - "${base-path}/*.go"
+            - "${base-path}/internal/agentapi/*.go"
+            - "${base-path}/runtime/agentboot/*.go"
+            - "${base-path}/statestore/**/*.go"
+            - "${base-path}/objectstore/objecttest/*.go"
+            - "${base-path}/internal/conformance/*.go"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/illumination-k/hakoniwa$
+            - github.com/illumination-k/hakoniwa/internal/agentapi$
+            - github.com/illumination-k/hakoniwa/internal/conformance$
+            - github.com/illumination-k/hakoniwa/statestore/objstate$
+
     gosec:
       severity: medium
       confidence: medium

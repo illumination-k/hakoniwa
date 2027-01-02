@@ -19,8 +19,7 @@ func (e *env) suspend(clean bool) {
 	e.restart()
 }
 
-// TestStateTable covers every cell of the table in docs/DESIGN-v2-full.md
-// §4.1.
+// TestStateTable is the specification of what each call does in each state.
 func TestStateTable(t *testing.T) {
 	t.Parallel()
 	// ready has generation 1 with "one" and unsaved changes.

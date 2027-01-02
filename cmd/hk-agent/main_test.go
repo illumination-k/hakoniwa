@@ -9,20 +9,23 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/illumination-k/hakoniwa"
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
+	"github.com/illumination-k/hakoniwa/runtime/agentboot"
 )
 
 func TestConfigFromEnv(t *testing.T) {
-	config, err := configFromEnv([]string{
-		"PATH=/bin",
-		"HK_POD_TOKEN=token",
-		"HK_SESSION_KEY=key",
-		"HK_EPOCH=3",
-		"HK_WORKSPACE_DIR=/workspace",
-		"HK_TMP_DIR=/tmp",
-		"HK_ARCHIVE_DIR=/archive",
-		"OPTIONS=a=b",
-	})
+	variables := agentboot.Environment(
+		hakoniwa.SandboxSpec{Token: "token", SessionKey: "key", Epoch: 3},
+		agentboot.Layout{WorkspaceDir: "/workspace", TmpDir: "/tmp", ArchiveDir: "/archive"},
+	)
+	environ := make([]string, 0, len(variables)+2)
+	environ = append(environ, "PATH=/bin")
+	for _, v := range variables {
+		environ = append(environ, v.Name+"="+v.Value)
+	}
+	environ = append(environ, "OPTIONS=a=b")
+	config, err := configFromEnv(environ)
 	if err != nil {
 		t.Fatal(err)
 	}
