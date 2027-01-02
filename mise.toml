@@ -78,11 +78,13 @@ description = "Format Go code with golangci-lint"
 run = [
   "golangci-lint fmt",
   "cd archive && golangci-lint fmt",
+  "cd examples/duet && GOWORK=off golangci-lint fmt",
 ]
 
 [tasks."lint:golang"]
 description = "Lint Go with go vet, golangci-lint, fmt check, and govulncheck"
-# archive/ is a module of its own, which ./... does not include. Its commands run
+# archive/ and examples/duet/ are modules of their own, which ./... does not include,
+# the latter not even in the workspace, as it only uses the API. Their commands run
 # after the others, not in a task of their own: golangci-lint refuses to run twice
 # at a time.
 run = [
@@ -95,6 +97,10 @@ run = [
   "cd archive && golangci-lint run",
   "cd archive && golangci-lint fmt --diff",
   "cd archive && govulncheck ./...",
+  "cd examples/duet && GOWORK=off go vet ./...",
+  "cd examples/duet && GOWORK=off golangci-lint run",
+  "cd examples/duet && GOWORK=off golangci-lint fmt --diff",
+  "cd examples/duet && GOWORK=off govulncheck ./...",
 ]
 
 [tasks."test:golang"]
@@ -102,6 +108,7 @@ description = "Run Go tests"
 run = [
   "go test ./...",
   "cd archive && go test ./...",
+  "cd examples/duet && GOWORK=off go test ./...",
 ]
 
 [tasks."ci:golang"]

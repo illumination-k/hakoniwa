@@ -1,0 +1,107 @@
+{
+  "TODO アプリ": [
+    {
+      "text": "API とフロントエンドは独立に作れるので、2 つのセッションに並行で頼みます。",
+      "tool": "delegate",
+      "input": {
+        "tasks": [
+          {
+            "title": "TODO API",
+            "task": "API を作る: Node.js 標準ライブラリだけの TODO サーバー。GET /todos、POST /todos {title}、PATCH /todos/:id で完了を切り替え。TODO は {id, title, done}。テストも書くこと。"
+          },
+          {
+            "title": "フロントエンド",
+            "task": "画面を作る: 依存なしの TODO 画面。GET /todos、POST /todos {title}、PATCH /todos/:id を使う。TODO は {id, title, done}。描画は純粋な関数に分けてテストすること。"
+          }
+        ]
+      }
+    },
+    {
+      "text": "できました。\n\n・API: 追加・一覧・完了の切り替え。テスト済み\n・フロントエンド: 一覧と追加フォーム。テスト済み\n\nどちらも世代 1 として保存されています。"
+    },
+    {
+      "text": "両方に関わる変更なので、それぞれのセッションに続きを頼みます。",
+      "tool": "delegate",
+      "input": {
+        "tasks": [
+          {
+            "session": "$1",
+            "title": "TODO API",
+            "task": "TODO に期限 due (YYYY-MM-DD、省略時 null) を追加する。POST /todos で受け取る。"
+          },
+          {
+            "session": "$2",
+            "title": "フロントエンド",
+            "task": "TODO の期限 due (YYYY-MM-DD または null) を入力・表示できるようにする。"
+          }
+        ]
+      }
+    },
+    {
+      "text": "期限を追加しました。API は due を受け取り、画面では入力と表示ができます。\n\n気に入らなければ、セッションごとに世代 1 へ戻せます。"
+    }
+  ],
+  "API を作る": [
+    {
+      "text": "ストアとサーバーを書きます。",
+      "tool": "run",
+      "input": {
+        "script": "cat > store.js <<'EOF'\nexport class Store {\n  #items = new Map();\n  #next = 1;\n  add(title) {\n    const todo = { id: this.#next++, title, done: false };\n    this.#items.set(todo.id, todo);\n    return todo;\n  }\n  toggle(id) {\n    const todo = this.#items.get(id);\n    if (todo) todo.done = !todo.done;\n    return todo;\n  }\n  list() { return [...this.#items.values()]; }\n}\nEOF\ncat > server.js <<'EOF'\nimport { createServer } from \"node:http\";\nimport { Store } from \"./store.js\";\n\nexport function serve(store = new Store()) {\n  return createServer(async (req, res) => {\n    const send = (status, body) => {\n      res.writeHead(status, { \"content-type\": \"application/json\" });\n      res.end(JSON.stringify(body));\n    };\n    const [, root, id] = req.url.split(\"/\");\n    if (root !== \"todos\") return send(404, { error: \"not found\" });\n    if (req.method === \"GET\") return send(200, store.list());\n    if (req.method === \"PATCH\") {\n      const todo = store.toggle(id);\n      return todo ? send(200, todo) : send(404, { error: \"not found\" });\n    }\n    let body = \"\";\n    for await (const chunk of req) body += chunk;\n    send(201, store.add(JSON.parse(body).title));\n  });\n}\nEOF\necho '{ \"type\": \"module\" }' > package.json; ls"
+      }
+    },
+    {
+      "text": "テストで確かめます。",
+      "tool": "run",
+      "input": {
+        "script": "cat > server.test.js <<'EOF'\nimport assert from \"node:assert/strict\";\nimport { test } from \"node:test\";\nimport { serve } from \"./server.js\";\n\ntest(\"TODO を追加して完了にできる\", async (t) => {\n  const server = serve().listen(0);\n  t.after(() => server.close());\n  await new Promise((ok) => server.once(\"listening\", ok));\n  const url = `http://127.0.0.1:${server.address().port}/todos`;\n  const call = async (path, method, body) => (await fetch(url + path, { method, body: JSON.stringify(body) })).json();\n  const todo = await call(\"\", \"POST\", { title: \"箱庭\" });\n  assert.equal(todo.title, \"箱庭\");\n  assert.equal((await call(`/${todo.id}`, \"PATCH\")).done, true);\n  assert.equal((await call(\"\", \"GET\")).length, 1);\n});\nEOF\nnode --test"
+      }
+    },
+    {
+      "text": "PATCH だけ失敗しました。URL の id が文字列のままなので、数値に直します。",
+      "tool": "run",
+      "input": {
+        "script": "sed -i 's/store.toggle(id)/store.toggle(Number(id))/' server.js\nnode --test"
+      }
+    },
+    {
+      "text": "TODO API ができました。id の型の不具合をテストで見つけて直し、全件通っています。"
+    },
+    {
+      "tool": "run",
+      "input": {
+        "script": "sed -i 's/add(title) {/add(title, due = null) {/; s/title, done: false }/title, due, done: false }/' store.js\nsed -i 's/send(201, store.add(JSON.parse(body).title));/const { title, due } = JSON.parse(body);\\n    send(201, store.add(title, due));/' server.js\nsed -i 's/{ title: \"箱庭\" }/{ title: \"箱庭\", due: \"2027-01-31\" }/; s/^  assert.equal(todo.title.*/&\\n  assert.equal(todo.due, \"2027-01-31\");/' server.test.js\nnode --test"
+      }
+    },
+    {
+      "text": "due を追加し、テストも更新しました。"
+    }
+  ],
+  "画面を作る": [
+    {
+      "text": "描画関数と画面を書きます。",
+      "tool": "run",
+      "input": {
+        "script": "cat > view.js <<'EOF'\nconst escape = (s) => s.replace(/[&<>\"]/g, (c) => `&#${c.charCodeAt()};`);\n\nexport const item = ({ id, title, done }) =>\n  `<li data-id=\"${id}\" class=\"${done ? \"done\" : \"\"}\">${escape(title)}</li>`;\n\nexport const list = (todos) => `<ul>${todos.map(item).join(\"\")}</ul>`;\nEOF\ncat > index.html <<'EOF'\n<!DOCTYPE html>\n<title>TODO</title>\n<style>.done { text-decoration: line-through }</style>\n<form><input name=\"title\" required><button>追加</button></form>\n<main></main>\n<script type=\"module\">\n  import { list } from \"./view.js\";\n  const api = async (path = \"\", init) => (await fetch(\"/todos\" + path, init)).json();\n  const draw = async () => (document.querySelector(\"main\").innerHTML = list(await api()));\n  document.forms[0].onsubmit = async (e) => {\n    e.preventDefault();\n    await api(\"\", { method: \"POST\", body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });\n    draw();\n  };\n  document.querySelector(\"main\").onclick = async ({ target }) => {\n    await api(\"/\" + target.dataset.id, { method: \"PATCH\" });\n    draw();\n  };\n  draw();\n</script>\nEOF\necho '{ \"type\": \"module\" }' > package.json; ls"
+      }
+    },
+    {
+      "text": "描画を確かめます。",
+      "tool": "run",
+      "input": {
+        "script": "cat > view.test.js <<'EOF'\nimport assert from \"node:assert/strict\";\nimport { test } from \"node:test\";\nimport { item, list } from \"./view.js\";\n\ntest(\"完了した項目に印を付ける\", () => assert.match(item({ id: 1, title: \"a\", done: true }), /class=\"done\"/));\ntest(\"タイトルをエスケープする\", () => assert.doesNotMatch(item({ id: 1, title: \"<b>\" }), /<b>/));\ntest(\"空の一覧\", () => assert.equal(list([]), \"<ul></ul>\"));\nEOF\nfor i in 1 2 3; do echo \"run $i/3\"; node --test --test-reporter=dot; sleep 1; done"
+      }
+    },
+    {
+      "text": "画面ができました。タイトルはエスケープしています。"
+    },
+    {
+      "tool": "run",
+      "input": {
+        "script": "sed -i 's/{ id, title, done }/{ id, title, due, done }/; s|${escape(title)}</li>|${escape(title)}${due ? ` <time>${escape(due)}</time>` : \"\"}</li>|' view.js\nsed -i 's|<input name=\"title\" required>|&<input name=\"due\" type=\"date\">|' index.html\necho 'test(\"期限を表示する\", () => assert.match(item({ id: 1, title: \"a\", due: \"2027-01-31\" }), /<time>2027-01-31/));' >> view.test.js\nnode --test"
+      }
+    },
+    {
+      "text": "期限の入力欄と表示を追加しました。"
+    }
+  ]
+}
