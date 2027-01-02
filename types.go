@@ -95,7 +95,8 @@ type Manifest struct {
 }
 
 // Bytes returns the size of all layers, including those that other generations
-// have, too.
+// have, too. So the sum over generations is not what is stored, and not what
+// Limits.GenerationBytes limits: both have shared chunks once.
 func (m *Manifest) Bytes() int64 {
 	var size int64
 	for chunk := range m.chunks() {

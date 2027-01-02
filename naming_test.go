@@ -100,7 +100,7 @@ func TestPaths(t *testing.T) {
 		{ManifestPath(7), "gens/0000000007.json"},
 		{ManifestPath(9_999_999_999), "gens/9999999999.json"},
 		{ChunkPath(7, "op_1", 2), "gens/0000000007-op_1.0002"},
-		{ChunkPath(7, "op_1", maxChunks-1), "gens/0000000007-op_1.9999"},
+		{ChunkPath(7, "op_1", maxChunks-1), "gens/0000000007-op_1.0255"},
 	}
 	for _, tt := range tests {
 		if tt.got != tt.want {

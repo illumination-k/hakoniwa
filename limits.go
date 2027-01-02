@@ -23,7 +23,8 @@ type Limits struct {
 	// session. Older generations are deleted to stay below them. What several
 	// generations share counts once. A single one can have up to twice the size
 	// of the workspace, and a new one may share nothing with those before, so
-	// GenerationBytes should be three times WorkspaceBytes or more.
+	// GenerationBytes should be three times WorkspaceBytes or more. A checkpoint
+	// that alone exceeds it fails with ErrQuotaExceeded.
 	Generations     int
 	GenerationBytes int64
 
@@ -45,7 +46,8 @@ type Limits struct {
 	RestoreTimeout    time.Duration
 }
 
-func (l Limits) withDefaults() Limits {
+// WithDefaults returns the limits that apply.
+func (l Limits) WithDefaults() Limits {
 	return Limits{
 		WorkspaceBytes:    cmp.Or(l.WorkspaceBytes, 16<<30),
 		WorkspaceFiles:    cmp.Or(l.WorkspaceFiles, 1_000_000),

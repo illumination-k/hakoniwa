@@ -96,10 +96,22 @@ func TestInvalidConfig(t *testing.T) {
 		"negative":        {file: "max_generations: -1"},
 		"removed setting": {file: "workspace_backing: user_volume"},
 		"not a switch":    {file: "shared_volume: sometimes"},
+		"few generations": {file: "{max_workspace_bytes: 1000, max_generation_bytes: 2999}"},
+		"large workspace": {file: "max_workspace_bytes: 19327352832"},
+		"small total":     {file: "max_generation_bytes: 2147483648"},
 		"not a number":    {env: map[string]string{"HAKONIWA_MAX_GENERATIONS": "many"}},
 	} {
 		if c, err := load(t, test.file, test.env); err == nil {
 			t.Errorf("%s: accepted as %+v", name, c)
+		}
+	}
+	for name, file := range map[string]string{
+		"default limits":            "",
+		"default workspace":         "max_workspace_bytes: 17179869184",
+		"three times the workspace": "{max_workspace_bytes: 1000, max_generation_bytes: 3000}",
+	} {
+		if _, err := load(t, file, nil); err != nil {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 	c, err := load(t, "sandbox_memory: lots", nil)

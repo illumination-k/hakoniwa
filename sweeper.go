@@ -102,7 +102,7 @@ func (s *session) suspend(ctx context.Context, reason string) *operation {
 			return nil
 		}, func() {
 			s.sandbox = nil
-			s.dirty = false
+			s.dirty, s.baseCorrupt = false, false
 		})
 		if err != nil {
 			return nil, err

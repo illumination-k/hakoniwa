@@ -14,6 +14,9 @@ type contents struct {
 	sandbox   *SandboxRef    // the one of rec.EpochActive, if active
 	// dirty tells whether the workspace may differ from the head.
 	dirty bool
+	// baseCorrupt tells that the head shares chunks with a generation that could
+	// not be restored. The next checkpoint must not take over any. It implies dirty.
+	baseCorrupt bool
 }
 
 func (c contents) gens() []int64 {
@@ -36,6 +39,24 @@ func (c contents) manifest(gen int64) *Manifest {
 		}
 	}
 	return nil
+}
+
+// distrust is called when a generation turned out to be corrupt. It is not known
+// which of its chunks are, but a head without any of them is not affected.
+func (s *session) distrust(gen int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	corrupt, head := s.manifest(gen), s.manifest(s.head())
+	if s.sandbox == nil || corrupt == nil || head == nil {
+		return
+	}
+	headOnly := contents{manifests: []*Manifest{head}}
+	for chunk := range corrupt.chunks() {
+		if headOnly.uses(chunk.Path) {
+			s.dirty, s.baseCorrupt = true, true
+			return
+		}
+	}
 }
 
 func (s *session) snapshot() contents {

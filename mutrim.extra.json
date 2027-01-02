@@ -255,5 +255,26 @@
     "original": "l.read != chunk.Bytes",
     "replacement": "false",
     "description": "a chunk of another size than announced is accepted"
+  },
+  {
+    "file": "checkpoint.go",
+    "func": "(*session).saveWorkspace",
+    "original": "size > limit",
+    "replacement": "size < 0 && limit < 0",
+    "description": "a generation that alone exceeds the limit makes all others go"
+  },
+  {
+    "file": "checkpoint.go",
+    "func": "(*session).evictable",
+    "original": "users[chunk.Path] < 2",
+    "replacement": "users[chunk.Path] > 0",
+    "description": "generations are deleted although that frees nothing"
+  },
+  {
+    "file": "checkpoint.go",
+    "func": "(*session).saveWorkspace",
+    "original": "now.baseCorrupt",
+    "replacement": "false",
+    "description": "new generations take over chunks of a corrupt one"
   }
 ]

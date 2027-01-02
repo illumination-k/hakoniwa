@@ -98,7 +98,10 @@ func (s *session) saveWorkspace(ctx context.Context, opID string, kind Generatio
 		MaxBytes: config.Limits.WorkspaceBytes,
 		MaxFiles: config.Limits.WorkspaceFiles,
 	}
-	if m := now.manifest(head); m != nil {
+	if now.baseCorrupt {
+		// The agent knows no workspace of this operation, so it archives everything.
+		request.HeadOpID = opID
+	} else if m := now.manifest(head); m != nil {
 		base, request.HeadOpID = m.Layers, m.OpID
 	}
 	prepared, err := agent.PrepareCheckpoint(ctx, request)
@@ -141,6 +144,11 @@ func (s *session) saveWorkspace(ctx context.Context, opID string, kind Generatio
 		finish()
 		return nil, fmt.Errorf("hakoniwa: agent described its archive wrongly: %w", err)
 	}
+	// The head is never evicted, so it has to fit by itself.
+	if size, limit := manifest.Bytes(), config.Limits.GenerationBytes; size > limit {
+		finish()
+		return nil, fmt.Errorf("%w: the generation has %d bytes, the limit is %d", ErrQuotaExceeded, size, limit)
+	}
 	err = s.upload(ctx, agent, opID, added)
 	finish()
 	if err != nil {
@@ -158,7 +166,7 @@ func (s *session) saveWorkspace(ctx context.Context, opID string, kind Generatio
 			},
 			apply: func() {
 				s.manifests = append(slices.Clip(s.manifests), manifest)
-				s.dirty = false
+				s.dirty, s.baseCorrupt = false, false
 			},
 		}, nil
 	})
@@ -188,12 +196,8 @@ func (m *Manifest) stack(base []Layer, prepared *agentapi.PrepareResponse) (adde
 // trusted, but all it can do with the requests is store that very content.
 func (s *session) upload(ctx context.Context, agent *agentapi.Client, opID string, layer Layer) error {
 	config := &s.m.config
-	left := config.Limits.GenerationBytes
 	uploads := make([]agentapi.Upload, 0, len(layer.Chunks))
 	for _, chunk := range layer.Chunks {
-		if left -= chunk.Bytes; left < 0 {
-			return fmt.Errorf("%w: the changes have more than %d bytes", ErrQuotaExceeded, config.Limits.GenerationBytes)
-		}
 		sum, err := hex.DecodeString(chunk.SHA256)
 		if err != nil {
 			return fmt.Errorf("hakoniwa: decode SHA-256: %w", err)
@@ -242,7 +246,8 @@ func (s *session) evict(ctx context.Context, keep int64) []int64 {
 	return evicted
 }
 
-// evictable returns what has to go, in order.
+// evictable returns what has to go, in order. If that is only because of the size,
+// generations stay as long as deleting them would not free anything.
 func (s *session) evictable(keep int64) []*Manifest {
 	now := s.snapshot()
 	limits := s.m.config.Limits
@@ -256,18 +261,30 @@ func (s *session) evictable(keep int64) []*Manifest {
 		}
 	}
 	order := []GenerationKind{KindAuto, KindPreRestore, KindManual}
-	candidates := slices.Clone(now.manifests)
+	candidates := slices.DeleteFunc(slices.Clone(now.manifests), func(m *Manifest) bool {
+		return m.Gen == now.head() || m.Gen == keep
+	})
 	slices.SortStableFunc(candidates, func(a, b *Manifest) int {
 		return slices.Index(order, a.Kind) - slices.Index(order, b.Kind)
 	})
+	frees := func(m *Manifest) bool {
+		for chunk := range m.chunks() {
+			if users[chunk.Path] < 2 {
+				return true
+			}
+		}
+		return false
+	}
 	var victims []*Manifest
-	for _, m := range candidates {
-		if count <= limits.Generations && size <= limits.GenerationBytes {
+	for count > limits.Generations || size > limits.GenerationBytes {
+		// From the start each time: the last victim may have been the only other one
+		// with some chunk.
+		next := slices.IndexFunc(candidates, func(m *Manifest) bool { return count > limits.Generations || frees(m) })
+		if next < 0 {
 			break
 		}
-		if m.Gen == now.head() || m.Gen == keep {
-			continue
-		}
+		m := candidates[next]
+		candidates = slices.Delete(candidates, next, next+1)
 		victims = append(victims, m)
 		count--
 		for chunk := range m.chunks() {

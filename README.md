@@ -139,6 +139,11 @@ Go ライブラリの `hakoniwa.Manager` が全操作を提供します。`hakon
 - **適合テスト**: 実装のテストから `Run` を呼ぶ。`StateStore` は `statestore/statetest`、`ObjectStore` は `objectstore/objecttest`、`objstate` に使わせるストレージは `statestore/objstate/buckettest`。
 - **`runtime/agentboot`**: `Runtime` が `hk-agent` を起動するための環境変数と、起動完了の確認。
 
+### 実行環境の前提
+
+- **ノードのファイルシステム**: `/workspace` の実体（ノードの `/var/lib/kubelet`）は ext4 / xfs / tmpfs を前提とする。Btrfs は未保証、Kata の virtio-fs は未実測（[詳細](docs/DESIGN-layers.md#対象ノードのファイルシステム)）。
+- **Azure Blob Storage**（`storage: azureblob`）: アップロードされた内容の SHA-256 を検証できず、確かめるのはサイズだけ。壊れた内容は復元時に初めて `ErrGenerationCorrupt` として分かり、それを共有する後続の世代も復元できない。セッションがまだ動いていれば、次の `Checkpoint` が全体を保存し直す。
+
 ## 使い方・開発
 
 Go アプリケーションから `github.com/illumination-k/hakoniwa` の `hakoniwa.Manager` を直接組み込むのが基本です。Go 以外の言語から使う場合は、同じ操作を REST で提供する薄いラッパー `hakoniwa serve` を利用します。

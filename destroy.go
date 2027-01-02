@@ -83,7 +83,7 @@ func (s *session) recordEnd(ctx context.Context, opID string, phase Phase, retai
 		return nil
 	}, func() {
 		s.sandbox = nil
-		s.dirty = false
+		s.dirty, s.baseCorrupt = false, false
 	})
 }
 

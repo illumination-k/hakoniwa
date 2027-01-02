@@ -265,6 +265,9 @@ func (s *session) provision(ctx context.Context, opID string, gen int64, update 
 	now := s.snapshot()
 	ref, err := s.startSandbox(ctx, now, gen)
 	if err != nil {
+		if errors.Is(err, ErrGenerationCorrupt) {
+			s.distrust(gen)
+		}
 		if reapErr := s.reap(ctx); reapErr != nil {
 			slog.Warn("clean up after failed start", "session_key", s.key, "error", reapErr)
 		}
@@ -280,7 +283,7 @@ func (s *session) provision(ctx context.Context, opID string, gen int64, update 
 		return nil
 	}, func() {
 		s.sandbox = ref
-		s.dirty = false
+		s.dirty, s.baseCorrupt = false, false
 	})
 	if err != nil {
 		return err
