@@ -6,7 +6,8 @@
 #
 # Needs Docker, Go, kubectl, openssl and a running kind cluster (kind create
 # cluster), which has to be the current kubectl context. The shared volume is on
-# NFS, so the kernel needs the modules nfs and nfsv4.
+# NFS, so the kernel needs the modules nfs and nfsv4. HAKONIWA_E2E_RUNTIME_CLASS
+# runs the sandboxes with that RuntimeClass, which must be there, in VMs.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -84,7 +85,8 @@ configure_server() {
 }
 
 echo "--- RustFS"
-configure_server HAKONIWA_STORAGE=s3 HAKONIWA_SHARED_VOLUME-
+configure_server HAKONIWA_STORAGE=s3 HAKONIWA_SHARED_VOLUME- \
+	"HAKONIWA_RUNTIME_CLASS=${HAKONIWA_E2E_RUNTIME_CLASS:-}"
 go test -tags e2e -count=1 -timeout 20m -v ./test/e2e
 
 echo "--- Azurite"

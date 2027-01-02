@@ -363,6 +363,55 @@ func TestCheckpoints(t *testing.T) {
 	}
 }
 
+// Whether a file changed is told by its inode number and times, which the
+// filesystem of the sandbox must report alike even after the kernel forgot them.
+func TestUnchangedFilesAreRecognized(t *testing.T) {
+	s := newSession(t)
+	s.ensure("created", object{})
+	timed := func(what string, do func()) {
+		start := time.Now()
+		do()
+		t.Logf("%s: %s", what, time.Since(start).Round(time.Millisecond))
+	}
+	t.Logf("filesystem: %s", s.run("", "stat -f -c %T /workspace; grep -E ' (/workspace|/hk/archive) ' /proc/mounts"))
+	timed("create 10,000 files of 200 MB", func() {
+		s.run("", `mkdir -p d/{0..99} && head -c 200M /dev/urandom | split -a 4 -d -b 20972 - f && ls f* | wc -l &&
+			for i in {0..99}; do mv f*"$(printf %02d "$i")" "d/$i/"; done; ln d/0/f0000 hard; ln -s hard soft`)
+	})
+	timed("full checkpoint", func() { s.checkpoint(1, false) })
+	const metadata = "find . -printf '%p %i %n %s %T@ %C@\\n' | sort | sha256sum"
+	before := s.run("", metadata)
+	s.run("", "head -c 800M /dev/zero > /tmp/pressure; cat /tmp/pressure > /dev/null; rm /tmp/pressure; cat d/*/* > /dev/null")
+	if after := s.run("", metadata); after != before {
+		t.Error("inode numbers or times changed by themselves")
+	}
+	timed("unchanged checkpoint", func() { s.checkpoint(1, true) })
+	s.run("", "echo x >> d/50/f0050")
+	timed("incremental checkpoint", func() { s.checkpoint(2, false) })
+	timed("restore", func() { s.call(200, "POST", "/restore", object{"gen": 2}, nil) })
+	timed("unchanged checkpoint after the restore", func() { s.checkpoint(2, true) })
+}
+
+func TestSandboxHasItsOwnKernel(t *testing.T) {
+	class := os.Getenv("HAKONIWA_E2E_RUNTIME_CLASS")
+	if class == "" {
+		t.Skip("sandboxes are not in VMs")
+	}
+	s := newSession(t)
+	s.ensure("created", object{})
+	if got := s.pod().Spec.RuntimeClassName; got == nil || *got != class {
+		t.Errorf("RuntimeClass = %v, want %s", got, class)
+	}
+	nodes, err := cluster.CoreV1().Nodes().List(t.Context(), metav1.ListOptions{})
+	must(t, err)
+	kernel := strings.TrimSpace(s.run("", "uname -r"))
+	for _, node := range nodes.Items {
+		if node.Status.NodeInfo.KernelVersion == kernel {
+			t.Errorf("the sandbox has the kernel of its node, %s", kernel)
+		}
+	}
+}
+
 func TestDestroyAndReattach(t *testing.T) {
 	s := newSession(t)
 	s.ensure("created", object{})
