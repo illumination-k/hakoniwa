@@ -116,17 +116,18 @@ pod_lost の `clean` は「head 確定後に開始された exec がなければ
 
 ライブラリは Go のメソッド群として、バイナリは同じ面を REST で公開する。
 
-| 操作       | REST                                       | 意味                                                          |
-| ---------- | ------------------------------------------ | ------------------------------------------------------------- |
-| ensure     | `PUT /v1/sessions/{id}`                    | 冪等。作成・再開・現状返却。応答に `outcome` と `incarnation` |
-| 状態照会   | `GET /v1/sessions/{id}`                    | 副作用なし                                                    |
-| 一覧       | `GET /v1/sessions`                         | phase で絞れる                                                |
-| destroy    | `DELETE /v1/sessions/{id}?retain_seconds=` | Pod 解放。データ保持は指定期間（上限7日）、0 で即時削除       |
-| exec       | `POST /v1/sessions/{id}/exec`              | `exec_id` 指定で冪等。結果は hk-agent が直近32件を保持        |
-| exec 結果  | `GET /v1/sessions/{id}/execs/{exec_id}`    |                                                               |
-| checkpoint | `POST /v1/sessions/{id}/checkpoints`       | 変更なしなら `unchanged`                                      |
-| 世代一覧   | `GET /v1/sessions/{id}/generations`        |                                                               |
-| restore    | `POST /v1/sessions/{id}/restore`           | `gen`（数値／`"head"`／`0`）、`keep_current`                  |
+| 操作       | REST                                            | 意味                                                          |
+| ---------- | ----------------------------------------------- | ------------------------------------------------------------- |
+| ensure     | `PUT /v1/sessions/{id}`                         | 冪等。作成・再開・現状返却。応答に `outcome` と `incarnation` |
+| 状態照会   | `GET /v1/sessions/{id}`                         | 副作用なし                                                    |
+| 一覧       | `GET /v1/sessions`                              | phase で絞れる                                                |
+| destroy    | `DELETE /v1/sessions/{id}?retain_seconds=`      | Pod 解放。データ保持は指定期間（上限7日）、0 で即時削除       |
+| exec       | `POST /v1/sessions/{id}/exec`                   | `exec_id` 指定で冪等。結果は hk-agent が直近32件を保持        |
+| exec 結果  | `GET /v1/sessions/{id}/execs/{exec_id}`         | 実行中はそこまでの出力                                        |
+| exec 中断  | `POST /v1/sessions/{id}/execs/{exec_id}/cancel` | 終了済みなら元の結果のまま                                    |
+| checkpoint | `POST /v1/sessions/{id}/checkpoints`            | 変更なしなら `unchanged`                                      |
+| 世代一覧   | `GET /v1/sessions/{id}/generations`             |                                                               |
+| restore    | `POST /v1/sessions/{id}/restore`                | `gen`（数値／`"head"`／`0`）、`keep_current`                  |
 
 時間のかかる操作は `wait_seconds`（1〜60、既定 60）まで待ち、終わらなければ `202`＋現在の状態を返す。続きは GET の `current_op`／`last_op`（exec は `exec_id`）で追う。`stdin`／`stdout`／`stderr` は base64。
 

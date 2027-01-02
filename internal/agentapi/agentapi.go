@@ -10,6 +10,7 @@
 //	GET  /status                             Status
 //	POST /exec                               ExecRequest -> ExecResult
 //	GET  /execs/{exec_id}                    ExecResult, possibly still running
+//	POST /execs/{exec_id}/cancel             ExecResult, final
 //	POST /checkpoints/prepare                PrepareRequest -> PrepareResponse
 //	POST /checkpoints/{op_id}/commit-upload  UploadRequest
 //	POST /checkpoints/{op_id}/finish         no body
@@ -103,16 +104,18 @@ func (r *ExecRequest) Timeout() time.Duration {
 type ExecStatus string
 
 // Exec states. A command that ran to its end is completed whatever its exit
-// code; failed means that it was never started.
+// code; failed means that it was never started. Canceled ones may not have
+// been started either.
 const (
 	ExecRunning   ExecStatus = "running"
 	ExecCompleted ExecStatus = "completed"
 	ExecTimedOut  ExecStatus = "timed_out"
+	ExecCanceled  ExecStatus = "canceled"
 	ExecFailed    ExecStatus = "failed"
 )
 
-// ExecResult describes an exec. Only ExecID, Status and StartedAt are set
-// while it is running.
+// ExecResult describes an exec. While it is running, the output is what there
+// is so far.
 type ExecResult struct {
 	ExecID string     `json:"exec_id"`
 	Status ExecStatus `json:"status"`

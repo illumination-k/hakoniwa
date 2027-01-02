@@ -6,6 +6,7 @@
 //	DELETE /v1/sessions/{id}?retain_seconds=  destroy
 //	POST   /v1/sessions/{id}/exec             run a command
 //	GET    /v1/sessions/{id}/execs/{exec_id}  result of a command
+//	POST   /v1/sessions/{id}/execs/{exec_id}/cancel  kill a command
 //	POST   /v1/sessions/{id}/checkpoints      checkpoint
 //	GET    /v1/sessions/{id}/generations      list generations
 //	POST   /v1/sessions/{id}/restore          restore
@@ -95,15 +96,16 @@ func ok(body any) *response { return &response{http.StatusOK, body} }
 func (s *Server) Handler() http.Handler {
 	api := http.NewServeMux()
 	for pattern, endpoint := range map[string]func(*call) (*response, error){
-		"PUT /v1/sessions/{id}":                 ensure,
-		"GET /v1/sessions/{id}":                 get,
-		"GET /v1/sessions":                      list,
-		"DELETE /v1/sessions/{id}":              destroy,
-		"POST /v1/sessions/{id}/exec":           exec,
-		"GET /v1/sessions/{id}/execs/{exec_id}": getExec,
-		"POST /v1/sessions/{id}/checkpoints":    checkpoint,
-		"GET /v1/sessions/{id}/generations":     generations,
-		"POST /v1/sessions/{id}/restore":        restore,
+		"PUT /v1/sessions/{id}":                         ensure,
+		"GET /v1/sessions/{id}":                         get,
+		"GET /v1/sessions":                              list,
+		"DELETE /v1/sessions/{id}":                      destroy,
+		"POST /v1/sessions/{id}/exec":                   exec,
+		"GET /v1/sessions/{id}/execs/{exec_id}":         getExec,
+		"POST /v1/sessions/{id}/execs/{exec_id}/cancel": cancelExec,
+		"POST /v1/sessions/{id}/checkpoints":            checkpoint,
+		"GET /v1/sessions/{id}/generations":             generations,
+		"POST /v1/sessions/{id}/restore":                restore,
 		"/": func(*call) (*response, error) {
 			return nil, &apiError{status: http.StatusNotFound, Code: "no_such_endpoint", Message: "no such endpoint"}
 		},

@@ -250,6 +250,22 @@ func getExec(c *call) (*response, error) {
 	return ok(execResult(*result)), nil
 }
 
+func cancelExec(c *call) (*response, error) {
+	var req struct {
+		WaitSeconds *int64 `json:"wait_seconds"`
+	}
+	if err := c.decode(&req); err != nil {
+		return nil, err
+	}
+	return c.orPending(c.waited(req.WaitSeconds, func(ctx context.Context) (*response, error) {
+		result, err := c.CancelExec(ctx, c.namespace, c.id, c.request.PathValue("exec_id"))
+		if err != nil {
+			return nil, err
+		}
+		return ok(execResult(*result)), nil
+	}))
+}
+
 type checkpointResult struct {
 	Gen       int64   `json:"gen"`
 	Unchanged bool    `json:"unchanged"`

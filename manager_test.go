@@ -312,6 +312,24 @@ func TestExec(t *testing.T) {
 	wantErr(t, err, hakoniwa.ErrInvalidArgument)
 }
 
+func TestCancelExec(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.create()
+	_, wait := e.block()
+	r, err := e.CancelExec(t.Context(), ns, id, "blocker")
+	must(t, err)
+	if r.Status != hakoniwa.ExecCanceled {
+		t.Errorf("status = %s", r.Status)
+	}
+	e.run("echo free") // at once
+	must(t, wait())
+	_, err = e.CancelExec(t.Context(), ns, id, "unknown")
+	wantErr(t, err, hakoniwa.ErrExecNotFound)
+	_, err = e.CancelExec(t.Context(), ns, id, "a/b")
+	wantErr(t, err, hakoniwa.ErrInvalidArgument)
+}
+
 func TestExecRefusesWhatCannotRun(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

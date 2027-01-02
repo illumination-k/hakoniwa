@@ -136,12 +136,14 @@ func TestRequestsMustBeSigned(t *testing.T) {
 	must(t, client.Health(t.Context()))
 	_, execErr := client.Exec(t.Context(), shell("e1", "touch ran"))
 	_, getErr := client.GetExec(t.Context(), "e1")
+	_, cancelErr := client.CancelExec(t.Context(), "e1")
 	_, prepareErr := client.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: "op", MaxBytes: 1, MaxFiles: maxFiles})
 	_, statusErr := client.Status(t.Context())
 	for name, err := range map[string]error{
 		"status":        statusErr,
 		"exec":          execErr,
 		"get exec":      getErr,
+		"cancel exec":   cancelErr,
 		"prepare":       prepareErr,
 		"commit-upload": client.CommitUpload(t.Context(), "op", agentapi.UploadRequest{}),
 		"finish":        client.FinishCheckpoint(t.Context(), "op"),
@@ -196,6 +198,47 @@ func TestExecOutcomes(t *testing.T) {
 	if r := s.run(t, slow); r.Status != agentapi.ExecTimedOut || string(r.Stdout) != "before\n" || r.ExitCode != nil {
 		t.Errorf("timeout: %+v, want timed_out with the output so far", r)
 	}
+}
+
+func TestRunningExecCanBeWatchedAndCanceled(t *testing.T) {
+	s := newSandbox(t)
+	results := make(chan *agentapi.ExecResult, 1)
+	go func() {
+		r, err := s.Exec(t.Context(), shell("e1", "echo out; echo err >&2; sleep 1000"))
+		if err != nil {
+			t.Error(err)
+		}
+		results <- r
+	}()
+	for {
+		r, err := s.GetExec(t.Context(), "e1")
+		if err == nil && string(r.Stdout) == "out\n" && string(r.Stderr) == "err\n" {
+			if r.Status != agentapi.ExecRunning || r.FinishedAt != nil {
+				t.Errorf("result = %+v, want it running", r)
+			}
+			break
+		}
+		if t.Context().Err() != nil {
+			t.Fatal("the output did not appear")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	canceled, err := s.CancelExec(t.Context(), "e1")
+	must(t, err)
+	for name, r := range map[string]*agentapi.ExecResult{"cancel": canceled, "exec": <-results} {
+		if r == nil || r.Status != agentapi.ExecCanceled || string(r.Stdout) != "out\n" || r.ExitCode != nil || r.FinishedAt == nil {
+			t.Errorf("%s: result = %+v, want canceled with the output so far", name, r)
+		}
+	}
+
+	s.run(t, shell("e2", "echo two"))
+	ended, err := s.CancelExec(t.Context(), "e2")
+	must(t, err)
+	if ended.Status != agentapi.ExecCompleted || string(ended.Stdout) != "two\n" {
+		t.Errorf("result = %+v, want it unchanged", ended)
+	}
+	_, err = s.CancelExec(t.Context(), "e3")
+	wantCode(t, "unknown exec", err, agentapi.CodeNotFound)
 }
 
 func TestExecRejectsBadRequests(t *testing.T) {

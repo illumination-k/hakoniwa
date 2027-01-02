@@ -220,6 +220,7 @@ func (e *env) wantFenced() {
 	_, listErr := e.List(ctx, ns, "")
 	_, execErr := e.Exec(ctx, ns, id, shell("true"))
 	_, getExecErr := e.GetExec(ctx, ns, id, "e1")
+	_, cancelExecErr := e.CancelExec(ctx, ns, id, "e1")
 	_, checkpointErr := e.Checkpoint(ctx, ns, id, hakoniwa.CheckpointRequest{})
 	_, gensErr := e.ListGenerations(ctx, ns, id)
 	_, restoreErr := e.Restore(ctx, ns, id, hakoniwa.RestoreRequest{})
@@ -229,6 +230,7 @@ func (e *env) wantFenced() {
 		"List":            listErr,
 		"Exec":            execErr,
 		"GetExec":         getExecErr,
+		"CancelExec":      cancelExecErr,
 		"Checkpoint":      checkpointErr,
 		"ListGenerations": gensErr,
 		"Restore":         restoreErr,
