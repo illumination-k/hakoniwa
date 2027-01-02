@@ -47,7 +47,7 @@ type Config struct {
 	// VM by the limit.
 	CPU    resource.Quantity
 	Memory resource.Quantity
-	// WorkspaceSize (10Gi), TmpSize (1Gi) and ArchiveSize (3Gi) limit the
+	// WorkspaceSize (20Gi), TmpSize (1Gi) and ArchiveSize (20Gi) limit the
 	// volumes. Kubernetes evicts a Pod that exceeds them. An archive can be as
 	// large as Limits.WorkspaceBytes.
 	WorkspaceSize resource.Quantity
@@ -74,9 +74,9 @@ func (c Config) withDefaults() Config {
 	}{
 		{&c.CPU, "2"},
 		{&c.Memory, "4Gi"},
-		{&c.WorkspaceSize, "10Gi"},
+		{&c.WorkspaceSize, "20Gi"},
 		{&c.TmpSize, "1Gi"},
-		{&c.ArchiveSize, "3Gi"},
+		{&c.ArchiveSize, "20Gi"},
 		{&c.UserVolumeSize, "100Gi"},
 	} {
 		if field.quantity.IsZero() {

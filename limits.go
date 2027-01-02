@@ -8,17 +8,18 @@ import (
 // Limits bounds what sessions may use. Zero fields take the defaults.
 type Limits struct {
 	// WorkspaceBytes limits the size of all files together, and of what a
-	// checkpoint stores of them, before compression (2 GiB).
+	// checkpoint stores of them, before compression (16 GiB). The volumes of the
+	// Runtime must have room for more than that.
 	WorkspaceBytes int64
 	// WorkspaceFiles limits the entries of a checkpoint: files, directories,
 	// symlinks and hard links (1,000,000). ManifestContent.FileCount does not count
 	// directories, but each of them costs as much as an empty file. It is a sanity bound against runaway programs and crafted
 	// archives, not meant to be reached in practice: even several large
 	// node_modules have some 100,000 files. WorkspaceBytes alone would allow about
-	// 4 million empty entries (2 GiB in tar headers of 512 bytes), each of which
+	// 32 million empty entries (16 GiB in tar headers of 512 bytes), each of which
 	// costs an inode on the node and memory in the agent.
 	WorkspaceFiles int64
-	// Generations (50) and GenerationBytes (20 GiB) limit what is kept per
+	// Generations (50) and GenerationBytes (50 GiB) limit what is kept per
 	// session. Older generations are deleted to stay below them. What several
 	// generations share counts once. A single one can have up to twice the size
 	// of the workspace, and a new one may share nothing with those before, so
@@ -38,7 +39,7 @@ type Limits struct {
 	MinIdleTimeout time.Duration
 
 	// StartTimeout limits the creation of a sandbox (120 s),
-	// CheckpointTimeout (300 s) and RestoreTimeout (600 s) the transfers.
+	// CheckpointTimeout (900 s) and RestoreTimeout (900 s) the transfers.
 	StartTimeout      time.Duration
 	CheckpointTimeout time.Duration
 	RestoreTimeout    time.Duration
@@ -46,16 +47,16 @@ type Limits struct {
 
 func (l Limits) withDefaults() Limits {
 	return Limits{
-		WorkspaceBytes:    cmp.Or(l.WorkspaceBytes, 2<<30),
+		WorkspaceBytes:    cmp.Or(l.WorkspaceBytes, 16<<30),
 		WorkspaceFiles:    cmp.Or(l.WorkspaceFiles, 1_000_000),
 		Generations:       cmp.Or(l.Generations, 50),
-		GenerationBytes:   cmp.Or(l.GenerationBytes, 20<<30),
+		GenerationBytes:   cmp.Or(l.GenerationBytes, 50<<30),
 		Sandboxes:         cmp.Or(l.Sandboxes, 20),
 		SandboxLifetime:   cmp.Or(l.SandboxLifetime, 24*time.Hour),
 		MinIdleTimeout:    cmp.Or(l.MinIdleTimeout, 300*time.Second),
 		StartTimeout:      cmp.Or(l.StartTimeout, 120*time.Second),
-		CheckpointTimeout: cmp.Or(l.CheckpointTimeout, 300*time.Second),
-		RestoreTimeout:    cmp.Or(l.RestoreTimeout, 600*time.Second),
+		CheckpointTimeout: cmp.Or(l.CheckpointTimeout, 900*time.Second),
+		RestoreTimeout:    cmp.Or(l.RestoreTimeout, 900*time.Second),
 	}
 }
 

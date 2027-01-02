@@ -99,12 +99,12 @@ spec:
         sizeLimit: 64Mi
       name: agent
     - emptyDir:
-        sizeLimit: 10Gi
+        sizeLimit: 20Gi
       name: workspace
     - emptyDir:
         sizeLimit: 1Gi
       name: tmp
     - emptyDir:
-        sizeLimit: 3Gi
+        sizeLimit: 20Gi
       name: archive
 status: {}
