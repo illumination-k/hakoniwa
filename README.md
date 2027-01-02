@@ -140,6 +140,15 @@ deployments is behind three interfaces:
 | `ObjectStore` | Generation archives                    | `objectstore/s3`, `objectstore/azureblob`     |
 | `Runtime`     | Sandboxes and access to their agent    | `runtime/kube` (plain Pods)                   |
 
+To write your own:
+
+- run the conformance suite of the interface in your tests:
+  `statestore/statetest` for a `StateStore`, `objectstore/objecttest` for an
+  `ObjectStore`, and `statestore/objstate/buckettest` for storage that `objstate`
+  is to use;
+- a `Runtime` starts `hk-agent` with what `runtime/agentboot` returns, and uses it to
+  tell when the agent is up.
+
 A storage service must provide:
 
 - conditional creation (`If-None-Match: *`) where exactly one of several
@@ -385,8 +394,7 @@ mise run verify:mutrim
 
 ### Storage conformance tests
 
-`go test ./...` runs the conformance suite (`internal/storetest`) against an
-in-memory store. To run it against real storage, point it at an existing
+`go test ./...` runs the conformance suites against an in-memory store. To run it against real storage, point it at an existing
 bucket. It writes under random prefixes and cleans up after itself.
 
 ```bash

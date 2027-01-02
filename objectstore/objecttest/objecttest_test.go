@@ -1,13 +1,13 @@
-package storetest
+package objecttest
 
 import (
 	"context"
-	"errors"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/illumination-k/hakoniwa"
+	"github.com/illumination-k/hakoniwa/internal/conformance"
 	"github.com/illumination-k/hakoniwa/internal/fake"
 )
 
@@ -24,19 +24,19 @@ func TestUnverifiedFakeStore(t *testing.T) {
 	RunUnbound(t, store, "the fake is told to accept anything")
 }
 
-// The suite is only worth running if it fails for backends that do not hold
-// up, so check that it does.
-func TestSuiteDetectsBrokenBackends(t *testing.T) {
+// The suite is only worth running if it fails for implementations that do not
+// hold up, so check that it does.
+func TestSuiteDetectsBrokenStores(t *testing.T) {
 	tests := []struct {
 		name     string
-		cases    []testCase
-		breakIt  func(*fake.Store) Store
+		suite    conformance.Suite[hakoniwa.ObjectStore]
+		breakIt  func(*fake.Store) hakoniwa.ObjectStore
 		caughtBy []string
 	}{
 		{
 			"uploads are not verified",
-			allCases(),
-			func(s *fake.Store) Store {
+			boundSuite,
+			func(s *fake.Store) hakoniwa.ObjectStore {
 				s.AcceptAnyUpload = true
 				return s
 			},
@@ -49,26 +49,15 @@ func TestSuiteDetectsBrokenBackends(t *testing.T) {
 			},
 		},
 		{
-			"If-None-Match is ignored",
-			allCases(),
-			func(s *fake.Store) Store { return overwritingStore{s} },
-			[]string{
-				"bucket/create_is_exclusive",
-				"bucket/concurrent_create_has_one_winner",
-				"state/append_conflict_and_retry",
-				"state/commit_conflict_and_retry",
-			},
-		},
-		{
 			"only the first page is listed",
-			allCases(),
-			func(s *fake.Store) Store { return onePageStore{s} },
-			[]string{"bucket/list_is_complete_and_sorted"},
+			boundSuite,
+			func(s *fake.Store) hakoniwa.ObjectStore { return onePageStore{s} },
+			[]string{"object/list_is_complete_and_sorted"},
 		},
 		{
 			"unverified uploads replace objects",
-			unboundCases(),
-			func(s *fake.Store) Store {
+			unboundSuite,
+			func(s *fake.Store) hakoniwa.ObjectStore {
 				s.AcceptAnyUpload = true
 				return replacingStore{s}
 			},
@@ -79,31 +68,11 @@ func TestSuiteDetectsBrokenBackends(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			inner := fake.NewStore()
 			t.Cleanup(inner.Close)
-			store := tt.breakIt(inner)
-			var caughtBy []string
-			for _, c := range tt.cases {
-				if err := runCase(t, store, c); err != nil {
-					caughtBy = append(caughtBy, c.name)
-				}
-			}
-			if got, want := strings.Join(caughtBy, "\n"), strings.Join(tt.caughtBy, "\n"); got != want {
-				t.Errorf("failing cases:\n%s\nwant:\n%s", got, want)
+			if got := tt.suite.Failing(t, tt.breakIt(inner)); !slices.Equal(got, tt.caughtBy) {
+				t.Errorf("failing cases = %q, want %q", got, tt.caughtBy)
 			}
 		})
 	}
-}
-
-type overwritingStore struct{ *fake.Store }
-
-func (s overwritingStore) Create(ctx context.Context, key string, body []byte) error {
-	return errors.Join(s.Delete(ctx, key), ignoreConflict(s.Store.Create(ctx, key, body)))
-}
-
-func ignoreConflict(err error) error {
-	if errors.Is(err, hakoniwa.ErrConflict) {
-		return nil
-	}
-	return err
 }
 
 type replacingStore struct{ *fake.Store }

@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"regexp"
-	"strings"
 	"time"
 
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
@@ -47,45 +45,6 @@ type EnsureResult struct {
 
 // defaultTemplate is the only one so far.
 const defaultTemplate = "default"
-
-var envNamePattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
-
-// validateSize bounds what ends up in every state record.
-func validateSize(what string, m map[string]string, maxCount, maxBytes int) error {
-	size := 0
-	for name, value := range m {
-		size += len(name) + len(value)
-	}
-	if len(m) > maxCount || size > maxBytes {
-		return fmt.Errorf("%w: %s has %d entries and %d bytes, the limits are %d and %d", ErrInvalidArgument, what, len(m), size, maxCount, maxBytes)
-	}
-	return nil
-}
-
-// validateEnv refuses what no process could get, and bounds the rest.
-func validateEnv(env map[string]string) error {
-	if err := validateSize("environment", env, maxEnvCount, maxEnvBytes); err != nil {
-		return err
-	}
-	for name, value := range env {
-		if !envNamePattern.MatchString(name) || strings.ContainsRune(value, 0) {
-			return fmt.Errorf("%w: environment variable %q", ErrInvalidArgument, name)
-		}
-	}
-	return nil
-}
-
-// validateSpecEnv also refuses the variables of the agent. By the time a Runtime
-// would notice any of this, the session exists and its spec cannot be changed
-// anymore.
-func validateSpecEnv(env map[string]string) error {
-	for name := range env {
-		if strings.HasPrefix(name, agentapi.EnvPrefix) {
-			return fmt.Errorf("%w: environment variable %q is reserved", ErrInvalidArgument, name)
-		}
-	}
-	return validateEnv(env)
-}
 
 // Ensure makes the session ready: it creates it or resumes it from its head.
 // It is idempotent and cheap for a session that is ready. It never loses

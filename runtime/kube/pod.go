@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/illumination-k/hakoniwa"
-	"github.com/illumination-k/hakoniwa/internal/agentapi"
+	"github.com/illumination-k/hakoniwa/runtime/agentboot"
 )
 
 // Labels of a sandbox Pod. There are no others.
@@ -133,14 +133,10 @@ func environment(spec hakoniwa.SandboxSpec) []corev1.EnvVar {
 		// Kubernetes expands $(NAME), and $$ is a literal $.
 		env = append(env, corev1.EnvVar{Name: name, Value: strings.ReplaceAll(variables[name], "$", "$$")})
 	}
-	return append(
-		env,
-		corev1.EnvVar{Name: agentapi.EnvListenAddr, Value: ":" + strconv.Itoa(agentPort)},
-		corev1.EnvVar{Name: agentapi.EnvPodToken, Value: spec.Token},
-		corev1.EnvVar{Name: agentapi.EnvSessionKey, Value: spec.SessionKey},
-		corev1.EnvVar{Name: agentapi.EnvEpoch, Value: strconv.FormatInt(spec.Epoch, 10)},
-		corev1.EnvVar{Name: agentapi.EnvWorkspaceDir, Value: workspaceDir},
-		corev1.EnvVar{Name: agentapi.EnvTmpDir, Value: tmpDir},
-		corev1.EnvVar{Name: agentapi.EnvArchiveDir, Value: archiveDir},
-	)
+	for _, v := range agentboot.Environment(spec, agentboot.Layout{
+		Port: agentPort, WorkspaceDir: workspaceDir, TmpDir: tmpDir, ArchiveDir: archiveDir,
+	}) {
+		env = append(env, corev1.EnvVar{Name: v.Name, Value: v.Value})
+	}
+	return env
 }

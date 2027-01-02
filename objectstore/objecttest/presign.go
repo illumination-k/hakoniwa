@@ -1,4 +1,4 @@
-package storetest
+package objecttest
 
 import (
 	"bytes"
@@ -14,42 +14,43 @@ import (
 	"time"
 
 	"github.com/illumination-k/hakoniwa"
+	"github.com/illumination-k/hakoniwa/internal/conformance"
 )
 
 const presignTTL = 5 * time.Minute
 
 var announced = []byte("the announced archive content")
 
-var presignCases = []testCase{
-	{"presign/put_accepts_announced_content", checkPutAccepts},
-	{"presign/get_returns_content", checkPresignGet},
+var presignCases = []conformance.Case[hakoniwa.ObjectStore]{
+	{Name: "presign/put_accepts_announced_content", Check: checkPutAccepts},
+	{Name: "presign/get_returns_content", Check: checkPresignGet},
 }
 
 // contentBindingCases need the storage itself to verify uploads.
-var contentBindingCases = []testCase{
-	{"presign/head_reports_verified_sha256", checkHeadSHA256},
-	{"presign/put_rejects_tampered_content", checkPutRejects(func() upload {
+var contentBindingCases = []conformance.Case[hakoniwa.ObjectStore]{
+	{Name: "presign/head_reports_verified_sha256", Check: checkHeadSHA256},
+	{Name: "presign/put_rejects_tampered_content", Check: checkPutRejects(func() upload {
 		return upload{body: bytes.ToUpper(announced)}
 	})},
-	{"presign/put_rejects_tampered_content_and_checksum", checkPutRejects(func() upload {
+	{Name: "presign/put_rejects_tampered_content_and_checksum", Check: checkPutRejects(func() upload {
 		return upload{body: bytes.ToUpper(announced), forgeChecksum: true}
 	})},
-	{"presign/put_rejects_missing_checksum", checkPutRejects(func() upload {
+	{Name: "presign/put_rejects_missing_checksum", Check: checkPutRejects(func() upload {
 		return upload{body: bytes.ToUpper(announced), dropChecksum: true}
 	})},
-	{"presign/put_rejects_longer_content", checkPutRejects(func() upload {
+	{Name: "presign/put_rejects_longer_content", Check: checkPutRejects(func() upload {
 		return upload{body: append(bytes.Clone(announced), "..."...), forgeChecksum: true}
 	})},
-	{"presign/put_rejects_shorter_content", checkPutRejects(func() upload {
+	{Name: "presign/put_rejects_shorter_content", Check: checkPutRejects(func() upload {
 		return upload{body: announced[:len(announced)-1], forgeChecksum: true}
 	})},
 }
 
 // createOnlyCases are what a store without content binding must guarantee
 // instead.
-var createOnlyCases = []testCase{
-	{"presign/put_is_create_only", checkPutCreateOnly},
-	{"presign/head_reports_actual_size", checkHeadActualSize},
+var createOnlyCases = []conformance.Case[hakoniwa.ObjectStore]{
+	{Name: "presign/put_is_create_only", Check: checkPutCreateOnly},
+	{Name: "presign/head_reports_actual_size", Check: checkHeadActualSize},
 }
 
 // upload is what a client sends to a presigned URL.
@@ -61,7 +62,7 @@ type upload struct {
 	dropChecksum  bool
 }
 
-func checkPutAccepts(ctx context.Context, store Store, namespace string) error {
+func checkPutAccepts(ctx context.Context, store hakoniwa.ObjectStore, namespace string) error {
 	key := namespace + "/archive"
 	if err := putAnnounced(ctx, store, key); err != nil {
 		return err
@@ -76,7 +77,7 @@ func checkPutAccepts(ctx context.Context, store Store, namespace string) error {
 	return wantBody(ctx, store, key, announced)
 }
 
-func checkHeadSHA256(ctx context.Context, store Store, namespace string) error {
+func checkHeadSHA256(ctx context.Context, store hakoniwa.ObjectStore, namespace string) error {
 	key := namespace + "/archive"
 	if err := putAnnounced(ctx, store, key); err != nil {
 		return err
@@ -91,8 +92,8 @@ func checkHeadSHA256(ctx context.Context, store Store, namespace string) error {
 	return nil
 }
 
-func checkPutRejects(makeUpload func() upload) func(context.Context, Store, string) error {
-	return func(ctx context.Context, store Store, namespace string) error {
+func checkPutRejects(makeUpload func() upload) func(context.Context, hakoniwa.ObjectStore, string) error {
+	return func(ctx context.Context, store hakoniwa.ObjectStore, namespace string) error {
 		// A backend that rejects everything must not pass.
 		if err := putAnnounced(ctx, store, namespace+"/control"); err != nil {
 			return fmt.Errorf("control upload: %w", err)
@@ -106,12 +107,12 @@ func checkPutRejects(makeUpload func() upload) func(context.Context, Store, stri
 			return fmt.Errorf("upload got status %d, want a 4xx rejection: %s", status, response)
 		}
 		_, err = store.Head(ctx, key)
-		return wantError("head after rejected upload", err, hakoniwa.ErrNotFound)
+		return conformance.WantError("head after rejected upload", err, hakoniwa.ErrNotFound)
 	}
 }
 
 // checkPutCreateOnly makes sure that what Head reported cannot change later.
-func checkPutCreateOnly(ctx context.Context, store Store, namespace string) error {
+func checkPutCreateOnly(ctx context.Context, store hakoniwa.ObjectStore, namespace string) error {
 	key := namespace + "/archive"
 	if err := putAnnounced(ctx, store, key); err != nil {
 		return err
@@ -127,7 +128,7 @@ func checkPutCreateOnly(ctx context.Context, store Store, namespace string) erro
 }
 
 // checkHeadActualSize makes sure that a wrong length is noticed before commit.
-func checkHeadActualSize(ctx context.Context, store Store, namespace string) error {
+func checkHeadActualSize(ctx context.Context, store hakoniwa.ObjectStore, namespace string) error {
 	key := namespace + "/archive"
 	longer := append(bytes.Clone(announced), "..."...)
 	status, response, err := put(ctx, store, key, upload{body: longer})
@@ -147,11 +148,16 @@ func checkHeadActualSize(ctx context.Context, store Store, namespace string) err
 	return nil
 }
 
-func checkPresignGet(ctx context.Context, store Store, namespace string) error {
+func checkPresignGet(ctx context.Context, store hakoniwa.ObjectStore, namespace string) error {
 	key := namespace + "/archive"
-	if err := store.Create(ctx, key, announced); err != nil {
+	if err := putAnnounced(ctx, store, key); err != nil {
 		return err
 	}
+	return wantBody(ctx, store, key, announced)
+}
+
+// wantBody downloads key through a presigned URL.
+func wantBody(ctx context.Context, store hakoniwa.ObjectStore, key string, want []byte) error {
 	url, err := store.PresignGet(ctx, key, presignTTL)
 	if err != nil {
 		return err
@@ -164,13 +170,13 @@ func checkPresignGet(ctx context.Context, store Store, namespace string) error {
 	if err != nil {
 		return err
 	}
-	if status != http.StatusOK || !bytes.Equal(body, announced) {
-		return fmt.Errorf("presigned get = %d %q, want 200 %q", status, body, announced)
+	if status != http.StatusOK || !bytes.Equal(body, want) {
+		return fmt.Errorf("presigned get = %d %q, want 200 %q", status, body, want)
 	}
 	return nil
 }
 
-func putAnnounced(ctx context.Context, store Store, key string) error {
+func putAnnounced(ctx context.Context, store hakoniwa.ObjectStore, key string) error {
 	status, response, err := put(ctx, store, key, upload{body: announced})
 	if err != nil {
 		return err
@@ -182,7 +188,7 @@ func putAnnounced(ctx context.Context, store Store, key string) error {
 }
 
 // put presigns an upload of the announced content to key, then sends u.
-func put(ctx context.Context, store Store, key string, u upload) (status int, response []byte, err error) {
+func put(ctx context.Context, store hakoniwa.ObjectStore, key string, u upload) (status int, response []byte, err error) {
 	sum := sha256.Sum256(announced)
 	presigned, err := store.PresignPut(ctx, key, sum[:], int64(len(announced)), presignTTL)
 	if err != nil {

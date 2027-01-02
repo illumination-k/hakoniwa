@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,10 +12,13 @@ import (
 	"github.com/illumination-k/hakoniwa"
 	"github.com/illumination-k/hakoniwa/internal/fake"
 	"github.com/illumination-k/hakoniwa/statestore/objstate"
+	"github.com/illumination-k/hakoniwa/statestore/statetest"
 )
 
-// The behavior on healthy storage is covered by internal/storetest; these
-// tests cover rejected input and interrupted deletion.
+func TestConformance(t *testing.T) { statetest.Run(t, objstate.New(newStore(t))) }
+
+// The other tests cover what is specific to this implementation: rejected
+// input, interrupted deletion and archives in the same bucket.
 
 func newStore(t *testing.T) *fake.Store {
 	t.Helper()
@@ -283,6 +287,89 @@ func (f *failingDelete) Delete(ctx context.Context, key string) error {
 	}
 	f.allowed--
 	return f.Bucket.Delete(ctx, key)
+}
+
+// deleteLog records the order of deletions.
+type deleteLog struct {
+	objstate.Bucket
+	keys []string
+}
+
+func (l *deleteLog) Delete(ctx context.Context, key string) error {
+	l.keys = append(l.keys, key)
+	return l.Bucket.Delete(ctx, key)
+}
+
+func TestDeletionOrder(t *testing.T) {
+	ctx := t.Context()
+	tests := map[string]struct {
+		do   func(*objstate.Store) error
+		want []string
+	}{
+		"DeleteRevisions": {
+			func(s *objstate.Store) error { return s.DeleteRevisions(ctx, "acme", "s1", 3) },
+			[]string{hakoniwa.StatePath(1), hakoniwa.StatePath(2)},
+		},
+		"DeleteRevisions of all": {
+			func(s *objstate.Store) error { return s.DeleteRevisions(ctx, "acme", "s1", 100) },
+			[]string{hakoniwa.StatePath(1), hakoniwa.StatePath(2)},
+		},
+		"DeleteGeneration": {
+			func(s *objstate.Store) error { return s.DeleteGeneration(ctx, "acme", "s1", 1) },
+			[]string{hakoniwa.ManifestPath(1)},
+		},
+		"DeleteSession": {
+			func(s *objstate.Store) error { return s.DeleteSession(ctx, "acme", "s1") },
+			[]string{
+				hakoniwa.ManifestPath(1), hakoniwa.ManifestPath(2), hakoniwa.ManifestPath(3),
+				hakoniwa.StatePath(1), hakoniwa.StatePath(2), hakoniwa.StatePath(3),
+			},
+		},
+	}
+	prefix := hakoniwa.SessionPrefix("acme", "s1")
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			log := &deleteLog{Bucket: newStore(t)}
+			states := objstate.New(log)
+			for n := int64(1); n <= 3; n++ {
+				err := errors.Join(
+					states.AppendState(ctx, "acme", "s1", record(n)),
+					log.Create(ctx, prefix+hakoniwa.ArchivePath(n, opID), []byte("archive")),
+					states.CommitGeneration(ctx, "acme", "s1", manifest(n)),
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tt.do(states); err != nil {
+				t.Fatal(err)
+			}
+			got := make([]string, len(log.keys))
+			for i, key := range log.keys {
+				got[i] = strings.TrimPrefix(key, prefix)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("deletion order = %q, want %q", got, tt.want)
+			}
+			// The archives are left to the caller.
+			for n := int64(1); n <= 3; n++ {
+				if _, err := log.Get(ctx, prefix+hakoniwa.ArchivePath(n, opID)); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+}
+
+func TestArchiveWithoutManifestIsNoGeneration(t *testing.T) {
+	store := newStore(t)
+	key := hakoniwa.SessionPrefix("acme", "s1") + hakoniwa.ArchivePath(99, opID)
+	if err := store.Create(t.Context(), key, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := objstate.New(store).ListGenerations(t.Context(), "acme", "s1"); err != nil || len(got) != 0 {
+		t.Errorf("ListGenerations = %v, %v, want none", got, err)
+	}
 }
 
 func TestInterruptedDeleteSessionKeepsLatestState(t *testing.T) {

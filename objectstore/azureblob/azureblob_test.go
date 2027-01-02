@@ -11,8 +11,11 @@ import (
 	"time"
 
 	"github.com/illumination-k/hakoniwa"
-	"github.com/illumination-k/hakoniwa/internal/storetest"
 	"github.com/illumination-k/hakoniwa/objectstore/azureblob"
+	"github.com/illumination-k/hakoniwa/objectstore/objecttest"
+	"github.com/illumination-k/hakoniwa/statestore/objstate"
+	"github.com/illumination-k/hakoniwa/statestore/objstate/buckettest"
+	"github.com/illumination-k/hakoniwa/statestore/statetest"
 )
 
 // TestConformance runs against real storage or Azurite; the container must
@@ -30,7 +33,9 @@ func TestConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storetest.RunUnbound(t, store, "a shared-key SAS carries neither a SHA-256 nor a length")
+	objecttest.RunUnbound(t, store, "a shared-key SAS carries neither a SHA-256 nor a length")
+	buckettest.Run(t, store)
+	statetest.Run(t, objstate.New(store))
 }
 
 func newStore(t *testing.T, handler http.HandlerFunc) *azureblob.Store {

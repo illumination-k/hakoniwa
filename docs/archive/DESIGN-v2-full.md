@@ -1,5 +1,7 @@
 # Hakoniwa（箱庭）設計書 v2
 
+> 旧版。現行の設計は [DESIGN.md](../DESIGN.md)、状態ごとの操作の結果は `states_test.go` を正とする。
+
 ステータス：統合版 v2.0（2027-01-02）／検討：クロ（反論）・アカ（精緻化）・シロ（統合・裁定）
 素材：brief.md、kuro-review.md、aka-design.md、brief-v2.md、kuro-review-v2.md、aka-design-v2.md
 改訂履歴の要旨：v1.1 で DB と agent-sandbox を必須から外し、v1.2 で Azure 前提を外し（Kubernetes＋S3互換のみ）、v1.3 でセッションを外部前提にした。v2.0 はその方向性で3人が詰め直した統合版で、状態レコードの追加、ensure/wake の意味論、再構築手順、ガードレールを確定させた。

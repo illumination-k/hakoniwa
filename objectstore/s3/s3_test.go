@@ -14,8 +14,11 @@ import (
 	"time"
 
 	"github.com/illumination-k/hakoniwa"
-	"github.com/illumination-k/hakoniwa/internal/storetest"
+	"github.com/illumination-k/hakoniwa/objectstore/objecttest"
 	"github.com/illumination-k/hakoniwa/objectstore/s3"
+	"github.com/illumination-k/hakoniwa/statestore/objstate"
+	"github.com/illumination-k/hakoniwa/statestore/objstate/buckettest"
+	"github.com/illumination-k/hakoniwa/statestore/statetest"
 )
 
 // TestConformance runs against real storage. Credentials come from the usual
@@ -35,7 +38,9 @@ func TestConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storetest.Run(t, store)
+	objecttest.Run(t, store)
+	buckettest.Run(t, store)
+	statetest.Run(t, objstate.New(store))
 }
 
 // newStore returns a Store talking to handler.
