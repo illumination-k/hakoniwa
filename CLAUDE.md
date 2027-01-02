@@ -18,8 +18,6 @@ database dependency or a general-purpose checkpoint engine.
 
 ## Architecture
 
-- The root package holds the contracts and the core logic. It imports only the standard
-  library: client-go and cloud SDKs stay in the implementation packages.
 - Only `StateStore`, `ObjectStore` and `Runtime` (`interfaces.go`) are replaceable. Do not
   add extension points for anything else.
 - Every durable write is the conditional creation of a new object. Never overwrite one.
