@@ -1,13 +1,13 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: hakoniwa-duet
+  name: hakoniwa-demo
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: rustfs
-  namespace: hakoniwa-duet
+  namespace: hakoniwa-demo
 spec:
   strategy:
     type: Recreate
@@ -38,7 +38,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: rustfs
-  namespace: hakoniwa-duet
+  namespace: hakoniwa-demo
 spec:
   selector:
     app.kubernetes.io/name: rustfs

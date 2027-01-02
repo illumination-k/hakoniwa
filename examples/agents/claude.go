@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,6 +27,7 @@ import (
 type claude struct {
 	model string // empty for the default of Claude Code
 	dir   string // empty, so that no project is picked up
+	used  atomic.Bool
 }
 
 const toolTimeout = 2 * time.Hour
@@ -80,6 +83,7 @@ func (c *claude) run(ctx context.Context, t turn) (conversation, report string, 
 	if err != nil {
 		return "", "", err
 	}
+	c.used.Store(true)
 	if err := cmd.Start(); err != nil {
 		return "", "", err
 	}
@@ -93,6 +97,20 @@ func (c *claude) run(ctx context.Context, t turn) (conversation, report string, 
 		return "", "", fmt.Errorf("claude: %w: %s", errors.Join(err, readErr), stderr.String())
 	}
 	return result.SessionID, result.Result, nil
+}
+
+// close deletes dir and the transcripts that Claude Code keeps of it.
+func (c *claude) close() {
+	defer func() { _ = os.RemoveAll(c.dir) }()
+	if !c.used.Load() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "claude", "purge", "--yes", c.dir) //nolint:gosec // no shell is involved
+	if output, err := cmd.CombinedOutput(); err != nil {
+		log.Printf("claude purge: %v: %s", err, output)
+	}
 }
 
 // readMessages passes on what the model says and returns the message that ends

@@ -1,4 +1,4 @@
-// Command duet is a demo of Hakoniwa: one main session that talks with the user
+// Command agents is a demo of Hakoniwa: one main session that talks with the user
 // and delegates work to parallel worker sessions, each in a sandbox on
 // Kubernetes whose files are checkpointed after every turn.
 package main
@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 )
 
@@ -32,26 +33,16 @@ func main() {
 }
 
 func run(addr, model, script string) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	dir, err := os.MkdirTemp("", "duet")
+	a, note, err := newAgent(model, script)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	var a agent = &claude{model: model, dir: dir}
-	note := "Claude Code"
-	if script != "" {
-		content, err := os.ReadFile(script) //nolint:gosec // named by whoever starts the demo
-		if err != nil {
-			return err
-		}
-		if a, err = newScripted(content, time.Second); err != nil {
-			return err
-		}
-		note = "scripted model"
+	if c, ok := a.(*claude); ok {
+		defer c.close()
 	}
-	d := newDuet(a, note, &sandboxes{
+	d := newDemo(a, note, &sandboxes{
 		url: cmp.Or(os.Getenv("HAKONIWA_URL"), "http://127.0.0.1:8080"),
 		key: os.Getenv("HAKONIWA_API_KEY"),
 	})
@@ -59,17 +50,36 @@ func run(addr, model, script string) error {
 	server := &http.Server{Addr: addr, Handler: d.handler(ctx), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
+		stop() // so that a second signal ends the cleanup
 		_ = server.Close()
 	}()
 	log.Printf("http://%s (%s)", addr, note)
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		return err
+	err = server.ListenAndServe()
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
 	}
-	return nil
+	log.Print("cleaning up")
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
+	defer cancel()
+	return errors.Join(err, d.close(cleanupCtx))
+}
+
+func newAgent(model, script string) (a agent, note string, err error) {
+	if script == "" {
+		c := &claude{model: model}
+		c.dir, err = os.MkdirTemp("", "hakoniwa-demo")
+		return c, "Claude Code", err
+	}
+	content, err := os.ReadFile(script) //nolint:gosec // named by whoever starts the demo
+	if err != nil {
+		return nil, "", err
+	}
+	a, err = newScripted(content, time.Second)
+	return a, "scripted model", err
 }
 
 // handler serves the browser. Work that it starts goes on until ctx is done.
-func (d *duet) handler(ctx context.Context) http.Handler {
+func (d *demo) handler(ctx context.Context) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -111,7 +121,7 @@ func post[T any](f func(context.Context, T) error) http.HandlerFunc {
 }
 
 // stream sends the whole view whenever it changes.
-func (d *duet) stream(w http.ResponseWriter, r *http.Request) {
+func (d *demo) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	for {
 		d.mu.Lock()

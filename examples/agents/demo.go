@@ -15,14 +15,14 @@ import (
 )
 
 const (
-	mainPrompt = `You are the main session of a duet: you talk with the user and delegate all work to worker sessions.
+	mainPrompt = `You are the main session: you talk with the user and delegate all work to worker sessions.
 Each worker has its own isolated sandbox with an empty /workspace, which starts empty and persists between its tasks. Workers see neither this conversation nor each other, so put everything they need, such as shared interfaces, into the task.
 Delegate independent parts in parallel, and follow-ups to the session that did the work. Then tell the user the outcome in a few sentences. Answer in the language of the user, in plain text without Markdown.`
 	workerPrompt = `You are a worker session. Do the task in /workspace of your sandbox, which has bash, git, Node.js and Python but no internet access, and check your work by running it.
 Processes do not outlive the command that started them. Changes are committed for you. End with a report of a few sentences for the session that gave you the task, in its language and in plain text without Markdown.`
 
 	// toolServer is the MCP name of the tools.
-	toolServer = "duet"
+	toolServer = "hakoniwa"
 	// maxOutput is how much of the end of an output the model and the browser see.
 	maxOutput = 20_000
 )
@@ -54,7 +54,7 @@ type event struct {
 	Gen    int64  `json:"gen,omitempty"`
 }
 
-// worker is a session with a sandbox. mu guards it while it works, duet.mu
+// worker is a session with a sandbox. mu guards it while it works, demo.mu
 // guards what the browser sees.
 type worker struct {
 	mu            sync.Mutex
@@ -69,11 +69,12 @@ type worker struct {
 	Events  []event `json:"events"`
 }
 
-// duet is one main session and its workers.
-type duet struct {
+// demo is one main session and its workers.
+type demo struct {
 	agent        agent
 	sandboxes    *sandboxes
-	conversation string // of the main session, guarded by view.Busy
+	turns        sync.WaitGroup // of the main session
+	conversation string         // of the main session, guarded by view.Busy
 
 	mu      sync.Mutex
 	view    view
@@ -89,14 +90,14 @@ type view struct {
 	Sessions []*worker `json:"sessions"`
 }
 
-func newDuet(a agent, note string, s *sandboxes) *duet {
-	return &duet{
+func newDemo(a agent, note string, s *sandboxes) *demo {
+	return &demo{
 		agent: a, sandboxes: s, changed: make(chan struct{}),
 		view: view{Note: note, Events: []event{}, Sessions: []*worker{}},
 	}
 }
 
-func (d *duet) update(f func()) {
+func (d *demo) update(f func()) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	f()
@@ -104,12 +105,12 @@ func (d *duet) update(f func()) {
 	d.changed = make(chan struct{})
 }
 
-func (d *duet) log(events *[]event, e event) {
+func (d *demo) log(events *[]event, e event) {
 	d.update(func() { *events = append(*events, e) })
 }
 
 // send gives a message of the user to the main session.
-func (d *duet) send(ctx context.Context, text string) error {
+func (d *demo) send(ctx context.Context, text string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	accepted, prompt := false, text
 	d.update(func() {
@@ -123,7 +124,7 @@ func (d *duet) send(ctx context.Context, text string) error {
 		cancel()
 		return errBusy
 	}
-	go func() {
+	d.turns.Go(func() {
 		defer cancel()
 		defer d.update(func() { d.view.Busy = false })
 		conversation, _, err := d.agent.run(ctx, turn{
@@ -135,12 +136,12 @@ func (d *duet) send(ctx context.Context, text string) error {
 			return
 		}
 		d.conversation = conversation
-	}()
+	})
 	return nil
 }
 
 // stop ends the current turn of the main session and its workers.
-func (d *duet) stop() {
+func (d *demo) stop() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.view.Busy {
@@ -148,7 +149,24 @@ func (d *duet) stop() {
 	}
 }
 
-func (d *duet) say(events *[]event) func(string) {
+// close destroys all sandboxes with what is stored of them.
+func (d *demo) close(ctx context.Context) error {
+	d.stop()
+	d.turns.Wait()
+	errs := make([]error, len(d.view.Sessions))
+	var wg sync.WaitGroup
+	for i, w := range d.view.Sessions {
+		wg.Go(func() {
+			if err := d.sandboxes.destroy(ctx, w.ID); err != nil {
+				errs[i] = fmt.Errorf("session %s: %w", w.ID, err)
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+func (d *demo) say(events *[]event) func(string) {
 	return func(text string) { d.log(events, event{Kind: "text", Text: text}) }
 }
 
@@ -179,7 +197,7 @@ type task struct {
 	Task    string `json:"task" jsonschema:"The complete task"`
 }
 
-func (d *duet) find(id string) *worker {
+func (d *demo) find(id string) *worker {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if i := slices.IndexFunc(d.view.Sessions, func(w *worker) bool { return w.ID == id }); i >= 0 {
@@ -188,7 +206,7 @@ func (d *duet) find(id string) *worker {
 	return nil
 }
 
-func (d *duet) delegate(ctx context.Context, in delegateInput) (string, error) {
+func (d *demo) delegate(ctx context.Context, in delegateInput) (string, error) {
 	workers := make([]*worker, len(in.Tasks))
 	for i, t := range in.Tasks {
 		if t.Session == "" {
@@ -204,7 +222,7 @@ func (d *duet) delegate(ctx context.Context, in delegateInput) (string, error) {
 		w := workers[i]
 		if w == nil {
 			w = &worker{
-				ID: "duet-" + strings.ToLower(rand.Text()[:10]), Title: t.Title, State: "PROVISIONING",
+				ID: "demo-" + strings.ToLower(rand.Text()[:10]), Title: t.Title, State: "PROVISIONING",
 				Events: []event{}, conversations: map[int64]string{},
 			}
 			d.update(func() { d.view.Sessions = append(d.view.Sessions, w) })
@@ -226,7 +244,7 @@ func (d *duet) delegate(ctx context.Context, in delegateInput) (string, error) {
 
 // work is one turn of a worker: resume the sandbox, let the model run commands
 // there, and checkpoint the result.
-func (d *duet) work(ctx context.Context, w *worker, task string) (string, error) {
+func (d *demo) work(ctx context.Context, w *worker, task string) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	d.update(func() {
@@ -252,7 +270,7 @@ type runInput struct {
 	Script string `json:"script"`
 }
 
-func (d *duet) runner(w *worker) func(context.Context, runInput) (string, error) {
+func (d *demo) runner(w *worker) func(context.Context, runInput) (string, error) {
 	var mu sync.Mutex // a sandbox runs one command at a time
 	return func(ctx context.Context, in runInput) (string, error) {
 		mu.Lock()
@@ -297,7 +315,7 @@ func tail(s string) string {
 const commitScript = `{ git rev-parse --git-dir || git init; } >/dev/null 2>&1 &&
 git add -A && { git diff --cached --quiet || { git commit -qm turn && git show --format= HEAD; }; }`
 
-func (d *duet) checkpoint(ctx context.Context, w *worker) error {
+func (d *demo) checkpoint(ctx context.Context, w *worker) error {
 	result, err := d.sandboxes.exec(ctx, w.ID, commitScript, func(*execResult) {})
 	if err != nil {
 		return err
@@ -318,7 +336,7 @@ func (d *duet) checkpoint(ctx context.Context, w *worker) error {
 }
 
 // restore takes a worker back to a generation: its files and what it remembers.
-func (d *duet) restore(ctx context.Context, id string, gen int64) error {
+func (d *demo) restore(ctx context.Context, id string, gen int64) error {
 	w := d.find(id)
 	if w == nil {
 		return errUnknown
@@ -346,7 +364,7 @@ func (d *duet) restore(ctx context.Context, id string, gen int64) error {
 }
 
 // watch shows the states of the sandboxes, which also change by themselves.
-func (d *duet) watch(ctx context.Context) {
+func (d *demo) watch(ctx context.Context) {
 	for ; ctx.Err() == nil; _ = sleep(ctx) {
 		list, err := d.sandboxes.list(ctx)
 		if err != nil {

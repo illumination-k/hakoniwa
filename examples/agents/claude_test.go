@@ -20,7 +20,7 @@ func testTurn(t *testing.T, said *[]string) turn {
 	t.Helper()
 	return turn{
 		system: "system", conversation: "old", prompt: "--prompt",
-		tools: newTools(t.Context(), "run", "", (&duet{}).runner(&worker{})),
+		tools: newTools(t.Context(), "run", "", (&demo{}).runner(&worker{})),
 		say:   func(text string) { *said = append(*said, text) },
 	}
 }

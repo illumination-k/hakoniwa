@@ -127,15 +127,17 @@ Go ライブラリの `hakoniwa.Manager` が全操作を提供します。`hakon
 
 ## デモ
 
-[examples/duet](examples/duet) は 3 層モデルをそのまま画面にしたものです。main（L1）と会話すると、main が仕事を切り分け、sandbox を 1 つずつ持つセッション（L2）へ並行で任せます。どちらの中身も本物のコーディングエージェントです。各セッションはターンごとに checkpoint され、差分を見て任意の世代へ戻せます。
+[examples/agents](examples/agents) は 3 層モデルをそのまま画面にしたものです。main（L1）と会話すると、main が仕事を切り分け、sandbox を 1 つずつ持つセッション（L2）へ並行で任せます。どちらの中身も本物のコーディングエージェントです。各セッションはターンごとに checkpoint され、差分を見て任意の世代へ戻せます。
 
-![main が API とフロントエンドを 2 つの sandbox に並行で任せ、期限を追加し、API だけ世代 1 に戻す（作業中は早送り）](docs/duet.webp)
+![main が API とフロントエンドを 2 つの sandbox に並行で任せ、期限を追加し、API だけ世代 1 に戻す（作業中は早送り）](docs/demo.webp)
 
 ```bash
 kind create cluster
-examples/duet/run.sh                                  # 必要なものは run.sh の冒頭を参照
-examples/duet/run.sh -script examples/duet/demo.json  # モデルの応答だけ台本。コマンドは sandbox で実際に動く
+examples/agents/run.sh                                    # 必要なものは run.sh の冒頭を参照
+examples/agents/run.sh -script examples/agents/demo.json  # モデルの応答だけ台本。コマンドは sandbox で実際に動く
 ```
+
+Ctrl-C で終了すると、sandbox、デプロイしたもの、エージェントの会話履歴を削除します。クラスタは残ります。
 
 エージェントは sandbox の外で、組み込みツールをすべて外して動きます。使えるのは MCP で渡す `delegate`（main）と `run`（セッション。sandbox 内での実行）だけなので、認証情報は sandbox に渡りません。
 

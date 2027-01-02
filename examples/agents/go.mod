@@ -1,4 +1,4 @@
-module github.com/illumination-k/hakoniwa/examples/duet
+module github.com/illumination-k/hakoniwa/examples/agents
 
 go 1.27.5
 

@@ -23,6 +23,8 @@ type server struct {
 	mu       sync.Mutex
 	gens     map[string]int64
 	restored []string
+	busy     bool // refuses the next destroy
+	deleted  []string
 	canceled chan string
 }
 
@@ -33,7 +35,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Command []string
 		Gen     int64
 	}
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodDelete {
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			s.t.Error(err)
 		}
@@ -41,6 +43,18 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var out any = sandbox{ID: id, State: "READY"}
 	dir := filepath.Join(s.dir, id)
 	switch {
+	case r.Method == http.MethodDelete:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.busy {
+			s.busy = false
+			w.WriteHeader(http.StatusConflict)
+			out = map[string]apiError{"error": {Code: "busy", Retryable: true}}
+			break
+		}
+		s.deleted = append(s.deleted, id)
+		w.WriteHeader(http.StatusNoContent)
+		return
 	case action == "" && r.Method == http.MethodPut:
 		if err := os.MkdirAll(dir, 0o750); err != nil { //nolint:gosec // the IDs are those of the demo
 			s.t.Error(err)
@@ -77,14 +91,14 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func newTestDuet(t *testing.T, script string) (*duet, *server) {
+func newTestDemo(t *testing.T, script string) (*demo, *server) {
 	t.Helper()
 	s := &server{t: t, dir: t.TempDir(), gens: map[string]int64{}, canceled: make(chan string, 1)}
 	api := httptest.NewServer(s)
 	t.Cleanup(api.Close)
 	model, err := newScripted([]byte(script), 0)
 	must(t, err)
-	return newDuet(model, "", &sandboxes{url: api.URL}), s
+	return newDemo(model, "", &sandboxes{url: api.URL}), s
 }
 
 func must(t *testing.T, err error) {
@@ -94,7 +108,7 @@ func must(t *testing.T, err error) {
 	}
 }
 
-func (d *duet) waitUntil(t *testing.T, what string, done func() bool) {
+func (d *demo) waitUntil(t *testing.T, what string, done func() bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -113,7 +127,7 @@ func (d *duet) waitUntil(t *testing.T, what string, done func() bool) {
 	}
 }
 
-func (d *duet) ask(t *testing.T, text string) {
+func (d *demo) ask(t *testing.T, text string) {
 	t.Helper()
 	must(t, d.send(t.Context(), text))
 	d.waitUntil(t, text, func() bool { return !d.view.Busy })
@@ -128,7 +142,7 @@ func kinds(events []event) string {
 }
 
 func TestDelegateFollowUpAndRestore(t *testing.T) {
-	d, s := newTestDuet(t, `{
+	d, s := newTestDemo(t, `{
 		"go": [
 			{"tool": "delegate", "input": {"tasks": [{"title": "A", "task": "a"}, {"title": "B", "task": "b"}]}}, {"text": "1"},
 			{"tool": "delegate", "input": {"tasks": [{"session": "$1", "title": "A", "task": "more"}, {"session": "$2", "title": "B", "task": "more"}]}}, {"text": "2"}
@@ -172,7 +186,7 @@ func TestDelegateFollowUpAndRestore(t *testing.T) {
 }
 
 func TestStopKillsTheCommand(t *testing.T) {
-	d, s := newTestDuet(t, `{
+	d, s := newTestDemo(t, `{
 		"go": [{"tool": "delegate", "input": {"tasks": [{"title": "A", "task": "a"}]}}],
 		"a": [{"tool": "run", "input": {"script": "endless"}}]
 	}`)
@@ -188,6 +202,23 @@ func TestStopKillsTheCommand(t *testing.T) {
 	d.waitUntil(t, "the end", func() bool { return !d.view.Busy && !d.view.Sessions[0].Working })
 	if got := d.view.Sessions[0].Events[1]; !got.Failed || !strings.HasPrefix(got.Output, "so far") {
 		t.Errorf("%+v", got)
+	}
+}
+
+func TestCloseDestroysTheSandboxes(t *testing.T) {
+	d, s := newTestDemo(t, `{
+		"go": [{"tool": "delegate", "input": {"tasks": [{"title": "A", "task": "a"}, {"title": "B", "task": "b"}]}}],
+		"a": [{"tool": "run", "input": {"script": "endless"}}],
+		"b": [{"text": "done"}]
+	}`)
+	must(t, d.send(t.Context(), "go"))
+	d.waitUntil(t, "B", func() bool { return len(d.view.Sessions) == 2 && d.view.Sessions[1].Gen == 1 })
+	s.mu.Lock()
+	s.busy = true
+	s.mu.Unlock()
+	must(t, d.close(t.Context()))
+	if d.view.Busy || len(s.deleted) != 2 {
+		t.Errorf("busy = %v, deleted %v", d.view.Busy, s.deleted)
 	}
 }
 

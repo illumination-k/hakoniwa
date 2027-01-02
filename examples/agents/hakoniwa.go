@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -88,6 +89,9 @@ func (c *sandboxes) call(ctx context.Context, method, path string, in, out any) 
 		}
 		return resp.StatusCode, &failure.Error
 	}
+	if resp.StatusCode == http.StatusNoContent {
+		return resp.StatusCode, nil
+	}
 	return resp.StatusCode, json.NewDecoder(resp.Body).Decode(out)
 }
 
@@ -125,8 +129,8 @@ func (c *sandboxes) ensure(ctx context.Context, id string) error {
 	env := map[string]string{
 		"GIT_CONFIG_COUNT": "4",
 		"GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*",
-		"GIT_CONFIG_KEY_1": "user.name", "GIT_CONFIG_VALUE_1": "duet",
-		"GIT_CONFIG_KEY_2": "user.email", "GIT_CONFIG_VALUE_2": "duet@example.invalid",
+		"GIT_CONFIG_KEY_1": "user.name", "GIT_CONFIG_VALUE_1": "demo",
+		"GIT_CONFIG_KEY_2": "user.email", "GIT_CONFIG_VALUE_2": "demo@example.invalid",
 		"GIT_CONFIG_KEY_3": "init.defaultBranch", "GIT_CONFIG_VALUE_3": "main",
 	}
 	status, err := c.call(ctx, http.MethodPut, sessionPath(id), map[string]any{"env": env}, &sandbox{})
@@ -139,7 +143,7 @@ func (c *sandboxes) ensure(ctx context.Context, id string) error {
 // exec runs a script and reports its output while it runs. If ctx is canceled,
 // so is the script.
 func (c *sandboxes) exec(ctx context.Context, id, script string, progress func(*execResult)) (*execResult, error) {
-	execID := "duet-" + rand.Text()
+	execID := "demo-" + rand.Text()
 	path := sessionPath(id) + "/execs/" + execID
 	defer context.AfterFunc(ctx, func() {
 		cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
@@ -160,6 +164,24 @@ func (c *sandboxes) exec(ctx context.Context, id, script string, progress func(*
 		}
 	}
 	return &result, err
+}
+
+// destroy also succeeds if there is no such session, and waits for what it is
+// still doing.
+func (c *sandboxes) destroy(ctx context.Context, id string) error {
+	for {
+		_, err := c.call(ctx, http.MethodDelete, sessionPath(id)+"?retain_seconds=0", nil, &sandbox{})
+		var failure *apiError
+		switch {
+		case errors.As(err, &failure) && failure.Code == "session_not_found":
+			return nil
+		case failure == nil || !failure.Retryable:
+			return err
+		}
+		if err := sleep(ctx); err != nil {
+			return err
+		}
+	}
 }
 
 // checkpoint returns the generation that now holds the workspace.

@@ -6,7 +6,7 @@ resources:
   - rustfs.yaml
 images:
   - name: hakoniwa-server
-    newTag: duet
+    newTag: demo
 patches:
   - path: config.yaml
   - target:
@@ -19,7 +19,7 @@ patches:
           to:
             - namespaceSelector:
                 matchLabels:
-                  kubernetes.io/metadata.name: hakoniwa-duet
+                  kubernetes.io/metadata.name: hakoniwa-demo
           ports:
             - protocol: TCP
               port: 9000

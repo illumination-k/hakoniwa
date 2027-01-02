@@ -34,7 +34,7 @@ updates:
         update-types: ["minor", "patch"]
 
   - package-ecosystem: "gomod"
-    directory: "/examples/duet"
+    directory: "/examples/agents"
     schedule:
       interval: "weekly"
     cooldown:
