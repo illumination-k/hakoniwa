@@ -4,14 +4,13 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"math"
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
+	"uuid"
 
 	"github.com/illumination-k/hakoniwa"
 )
@@ -222,7 +221,7 @@ func exec(c *call) (*response, error) {
 		return nil, err
 	}
 	// Chosen here so that the client learns it even if it has to come back.
-	req.ExecID = cmp.Or(req.ExecID, "exec_"+strings.ToLower(rand.Text()))
+	req.ExecID = cmp.Or(req.ExecID, "exec_"+uuid.NewV7().String())
 	resp, err := c.waited(req.WaitSeconds, func(ctx context.Context) (*response, error) {
 		result, err := c.Exec(ctx, c.namespace, c.id, hakoniwa.ExecRequest{
 			ExecID:         req.ExecID,

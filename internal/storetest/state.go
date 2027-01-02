@@ -13,7 +13,13 @@ import (
 	"github.com/illumination-k/hakoniwa/statestore/objstate"
 )
 
-const sessionID = "Thread-42"
+const (
+	sessionID = "Thread-42"
+
+	incarnation = "0198c2a0-0000-7000-8000-000000000001"
+	opID        = "op_0198c2a0-0000-7000-8000-000000000002"
+	otherOpID   = "op_0198c2a0-0000-7000-8000-000000000003"
+)
 
 var stateCases = []testCase{
 	{"state/latest_rev_wins", checkLatestRev},
@@ -35,14 +41,14 @@ func checkLatestRev(ctx context.Context, store Store, namespace string) error {
 	// 9 to 10 is where unpadded names would sort wrongly.
 	var last *hakoniwa.SessionRecord
 	for rev := int64(1); rev <= 11; rev++ {
-		last = record(namespace, sessionID, rev, fmt.Sprintf("op-%d", rev))
+		last = record(namespace, sessionID, rev, opID)
 		if err = states.AppendState(ctx, namespace, sessionID, last); err != nil {
 			return err
 		}
 	}
 	// A session whose ID extends this one must not leak in.
 	neighbor := sessionID + "-2"
-	if err = states.AppendState(ctx, namespace, neighbor, record(namespace, neighbor, 12, "op")); err != nil {
+	if err = states.AppendState(ctx, namespace, neighbor, record(namespace, neighbor, 12, opID)); err != nil {
 		return err
 	}
 	got, err := states.LoadState(ctx, namespace, sessionID)
@@ -62,9 +68,9 @@ func checkAppendConflict(ctx context.Context, store Store, namespace string) err
 		return states.AppendState(ctx, namespace, sessionID, record(namespace, sessionID, 1, opID))
 	}
 	return errors.Join(
-		appendRev1("mine"),
-		appendRev1("mine"), // the response was lost and the write is repeated
-		wantError("append by another writer", appendRev1("other"), hakoniwa.ErrConflict),
+		appendRev1(opID),
+		appendRev1(opID), // the response was lost and the write is repeated
+		wantError("append by another writer", appendRev1(otherOpID), hakoniwa.ErrConflict),
 	)
 }
 
@@ -74,21 +80,21 @@ func checkCommitConflict(ctx context.Context, store Store, namespace string) err
 		return states.CommitGeneration(ctx, namespace, sessionID, manifest(namespace, 1, opID))
 	}
 	return errors.Join(
-		commit("mine"),
-		commit("mine"),
-		wantError("commit by another writer", commit("other"), hakoniwa.ErrConflict),
+		commit(opID),
+		commit(opID),
+		wantError("commit by another writer", commit(otherOpID), hakoniwa.ErrConflict),
 	)
 }
 
 func checkGenerations(ctx context.Context, store Store, namespace string) error {
 	states := objstate.New(store)
 	// An archive without a manifest is not a generation.
-	if err := store.Create(ctx, hakoniwa.SessionPrefix(namespace, sessionID)+hakoniwa.ArchivePath(99, "op"), []byte("x")); err != nil {
+	if err := store.Create(ctx, hakoniwa.SessionPrefix(namespace, sessionID)+hakoniwa.ArchivePath(99, opID), []byte("x")); err != nil {
 		return err
 	}
 	var want []*hakoniwa.Manifest
 	for _, gen := range []int64{1, 2, 10} {
-		m := manifest(namespace, gen, "op")
+		m := manifest(namespace, gen, opID)
 		if err := states.CommitGeneration(ctx, namespace, sessionID, m); err != nil {
 			return err
 		}
@@ -111,7 +117,7 @@ func checkListSessions(ctx context.Context, store Store, namespace string) error
 	want := []string{"B", "a", "a-b", "a.b", "b"}
 	for _, id := range slices.Backward(want) {
 		for rev := int64(1); rev <= 2; rev++ {
-			if err := states.AppendState(ctx, namespace, id, record(namespace, id, rev, "op")); err != nil {
+			if err := states.AppendState(ctx, namespace, id, record(namespace, id, rev, opID)); err != nil {
 				return err
 			}
 		}
@@ -141,7 +147,7 @@ func checkDeleteRevisions(ctx context.Context, store Store, namespace string) er
 		return fmt.Errorf("unknown session: %w", err)
 	}
 	for rev := int64(1); rev <= 4; rev++ {
-		if err := states.AppendState(ctx, namespace, sessionID, record(namespace, sessionID, rev, "op")); err != nil {
+		if err := states.AppendState(ctx, namespace, sessionID, record(namespace, sessionID, rev, opID)); err != nil {
 			return err
 		}
 	}
@@ -184,7 +190,7 @@ func checkDeleteGeneration(ctx context.Context, store Store, namespace string) e
 	if len(rest) != 1 || rest[0].Gen != 2 {
 		return fmt.Errorf("remaining generations = %+v, want only 2", rest)
 	}
-	_, err = store.Head(ctx, hakoniwa.SessionPrefix(namespace, sessionID)+hakoniwa.ArchivePath(1, "op"))
+	_, err = store.Head(ctx, hakoniwa.SessionPrefix(namespace, sessionID)+hakoniwa.ArchivePath(1, opID))
 	if err != nil {
 		return fmt.Errorf("the archive must be left to the caller: %w", err)
 	}
@@ -209,7 +215,7 @@ func checkDeleteSession(ctx context.Context, store Store, namespace string) erro
 		return err
 	}
 	for gen := int64(1); gen <= 2; gen++ {
-		if _, err = store.Head(ctx, hakoniwa.SessionPrefix(namespace, sessionID)+hakoniwa.ArchivePath(gen, "op")); err != nil {
+		if _, err = store.Head(ctx, hakoniwa.SessionPrefix(namespace, sessionID)+hakoniwa.ArchivePath(gen, opID)); err != nil {
 			return fmt.Errorf("the archives must be left to the caller: %w", err)
 		}
 	}
@@ -243,11 +249,11 @@ func (l *deleteLog) want(namespace string, paths ...string) error {
 // createSession writes a session with two state records and two generations.
 func createSession(ctx context.Context, store Store, states *objstate.Store, namespace string) error {
 	for n := int64(1); n <= 2; n++ {
-		archive := hakoniwa.SessionPrefix(namespace, sessionID) + hakoniwa.ArchivePath(n, "op")
+		archive := hakoniwa.SessionPrefix(namespace, sessionID) + hakoniwa.ArchivePath(n, opID)
 		err := errors.Join(
-			states.AppendState(ctx, namespace, sessionID, record(namespace, sessionID, n, "op")),
+			states.AppendState(ctx, namespace, sessionID, record(namespace, sessionID, n, opID)),
 			store.Create(ctx, archive, []byte("archive")),
-			states.CommitGeneration(ctx, namespace, sessionID, manifest(namespace, n, "op")),
+			states.CommitGeneration(ctx, namespace, sessionID, manifest(namespace, n, opID)),
 		)
 		if err != nil {
 			return err
@@ -264,7 +270,7 @@ func record(namespace, id string, rev int64, opID string) *hakoniwa.SessionRecor
 		Rev:         rev,
 		Namespace:   namespace,
 		SessionID:   id,
-		Incarnation: "b7c1",
+		Incarnation: incarnation,
 		Phase:       hakoniwa.PhaseSuspended,
 		Reason:      "idle",
 		Clean:       &clean,
@@ -284,7 +290,7 @@ func manifest(namespace string, gen int64, opID string) *hakoniwa.Manifest {
 	return &hakoniwa.Manifest{
 		Namespace:   namespace,
 		SessionID:   sessionID,
-		Incarnation: "b7c1",
+		Incarnation: incarnation,
 		Gen:         gen,
 		ParentGen:   gen - 1,
 		Epoch:       1,

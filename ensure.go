@@ -275,7 +275,7 @@ func (s *session) applySettings(ctx context.Context, req EnsureRequest) error {
 	if err := check(rec); err != nil || !req.changesSettings(rec) {
 		return err
 	}
-	return s.appendState(ctx, newID("op_"), func(rec *SessionRecord) error {
+	return s.appendState(ctx, newID(opIDPrefix), func(rec *SessionRecord) error {
 		if err := check(rec); err != nil {
 			return err
 		}

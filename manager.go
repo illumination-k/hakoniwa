@@ -3,10 +3,8 @@ package hakoniwa
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -156,5 +154,3 @@ func (m *Manager) release(s *session) {
 		delete(m.sessions, s.name)
 	}
 }
-
-func newID(prefix string) string { return prefix + strings.ToLower(rand.Text()) }

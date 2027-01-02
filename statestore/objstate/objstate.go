@@ -5,7 +5,7 @@ package objstate
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"regexp"
@@ -46,9 +46,6 @@ func New(bucket Bucket) *Store {
 	return &Store{bucket: bucket}
 }
 
-// maxNumber is the largest number that fits the ten-digit paths.
-const maxNumber = 9_999_999_999
-
 var (
 	statePattern    = regexp.MustCompile(`^state/([0-9]{10})\.json$`)
 	manifestPattern = regexp.MustCompile(`^gens/([0-9]{10})\.json$`)
@@ -67,12 +64,14 @@ func (s *Store) LoadState(ctx context.Context, namespace, id string) (*hakoniwa.
 	if len(revs) == 0 {
 		return nil, fmt.Errorf("state record: %w", hakoniwa.ErrNotFound)
 	}
+	rev := slices.Max(revs)
+	path := hakoniwa.StatePath(rev)
 	var rec hakoniwa.SessionRecord
-	if err := s.read(ctx, prefix, hakoniwa.StatePath(slices.Max(revs)), &rec); err != nil {
+	if err := s.read(ctx, prefix, path, &rec); err != nil {
 		return nil, err
 	}
-	if rec.Format != hakoniwa.StateFormat {
-		return nil, fmt.Errorf("state record: unsupported format %q", rec.Format)
+	if err := checkRecord(namespace, id, rev, &rec); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &rec, nil
 }
@@ -83,11 +82,11 @@ func (s *Store) AppendState(ctx context.Context, namespace, id string, rec *hako
 	if err != nil {
 		return err
 	}
-	if err := checkDocument(namespace, id, rec.Namespace, rec.SessionID, rec.OpID, rec.Rev); err != nil {
-		return fmt.Errorf("state record: %w", err)
-	}
 	stamped := *rec
 	stamped.Format = hakoniwa.StateFormat
+	if err := checkRecord(namespace, id, rec.Rev, &stamped); err != nil {
+		return fmt.Errorf("state record: %w", err)
+	}
 	return s.commit(ctx, prefix, hakoniwa.StatePath(rec.Rev), stamped, rec.OpID)
 }
 
@@ -164,7 +163,7 @@ func (s *Store) ListGenerations(ctx context.Context, namespace, id string) ([]*h
 	}
 	manifests := make([]*hakoniwa.Manifest, 0, len(gens))
 	for _, gen := range gens {
-		m, err := s.readManifest(ctx, prefix, gen)
+		m, err := s.readManifest(ctx, namespace, id, gen)
 		if err != nil {
 			return nil, err
 		}
@@ -179,11 +178,11 @@ func (s *Store) CommitGeneration(ctx context.Context, namespace, id string, m *h
 	if err != nil {
 		return err
 	}
-	if err := checkDocument(namespace, id, m.Namespace, m.SessionID, m.OpID, m.Gen); err != nil {
-		return fmt.Errorf("manifest: %w", err)
-	}
 	stamped := *m
 	stamped.Format = hakoniwa.ManifestFormat
+	if err := checkManifest(namespace, id, m.Gen, &stamped); err != nil {
+		return fmt.Errorf("manifest: %w", err)
+	}
 	return s.commit(ctx, prefix, hakoniwa.ManifestPath(m.Gen), stamped, m.OpID)
 }
 
@@ -254,24 +253,26 @@ func (s *Store) commit(ctx context.Context, prefix, path string, document any, o
 	return createErr
 }
 
-func (s *Store) readManifest(ctx context.Context, prefix string, gen int64) (*hakoniwa.Manifest, error) {
+func (s *Store) readManifest(ctx context.Context, namespace, id string, gen int64) (*hakoniwa.Manifest, error) {
 	path := hakoniwa.ManifestPath(gen)
 	var m hakoniwa.Manifest
-	if err := s.read(ctx, prefix, path, &m); err != nil {
+	if err := s.read(ctx, hakoniwa.SessionPrefix(namespace, id), path, &m); err != nil {
 		return nil, err
 	}
-	if m.Format != hakoniwa.ManifestFormat {
-		return nil, fmt.Errorf("%s: unsupported format %q", path, m.Format)
+	if err := checkManifest(namespace, id, gen, &m); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &m, nil
 }
 
+// read decodes strictly. In particular, a field that this version does not know
+// is an error, because ignoring it could mean to misread the document.
 func (s *Store) read(ctx context.Context, prefix, path string, document any) error {
 	body, err := s.bucket.Get(ctx, prefix+path)
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(body, document); err != nil {
+	if err := json.Unmarshal(body, document, json.RejectUnknownMembers(true)); err != nil {
 		return fmt.Errorf("decode %s: %w", path, err)
 	}
 	return nil
@@ -311,17 +312,21 @@ func sessionPrefix(namespace, id string) (string, error) {
 	return hakoniwa.SessionPrefix(namespace, id), nil
 }
 
-// checkDocument rejects documents that would be unreadable or misleading once
-// written, since they can never be overwritten.
-func checkDocument(namespace, id, docNamespace, docID, opID string, number int64) error {
-	switch {
-	case docNamespace != namespace || docID != id:
-		// The IDs are not for error messages.
-		return errors.New("belongs to another session")
-	case opID == "":
-		return errors.New("op_id is empty")
-	case number < 1 || number > maxNumber:
-		return fmt.Errorf("number %d is out of range", number)
+// checkRecord and checkManifest tell whether a document is valid and belongs
+// where it is stored. Writing anything else would be final.
+func checkRecord(namespace, id string, rev int64, rec *hakoniwa.SessionRecord) error {
+	if rec.Namespace != namespace || rec.SessionID != id || rec.Rev != rev {
+		return errMisplaced
 	}
-	return nil
+	return rec.Validate()
 }
+
+func checkManifest(namespace, id string, gen int64, m *hakoniwa.Manifest) error {
+	if m.Namespace != namespace || m.SessionID != id || m.Gen != gen {
+		return errMisplaced
+	}
+	return m.Validate()
+}
+
+// errMisplaced does not name the IDs, as they are not for error messages.
+var errMisplaced = errors.New("belongs to another session or number")

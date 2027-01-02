@@ -3,7 +3,6 @@ package hakoniwa
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -119,14 +118,6 @@ func (s *session) saveWorkspace(ctx context.Context, opID string, kind Generatio
 		return unchanged, nil
 	}
 	archive := ArchiveInfo{Path: ArchivePath(gen, opID), SHA256: prepared.SHA256, Bytes: prepared.Bytes}
-	err = s.upload(ctx, agent, opID, archive)
-	finish()
-	if err != nil {
-		return nil, err
-	}
-	if err = s.verifyUpload(ctx, archive); err != nil {
-		return nil, err
-	}
 	manifest := &Manifest{
 		Format:      ManifestFormat,
 		Namespace:   s.name.namespace,
@@ -141,6 +132,20 @@ func (s *session) saveWorkspace(ctx context.Context, opID string, kind Generatio
 		Archive:     archive,
 		Content:     ManifestContent(prepared.Content),
 		CreatedAt:   s.m.config.Now().UTC(),
+	}
+	// The agent is not trusted. What it says must not reach the commit, which
+	// would be repeated for good.
+	if err = manifest.Validate(); err != nil {
+		finish()
+		return nil, fmt.Errorf("hakoniwa: agent described its archive wrongly: %w", err)
+	}
+	err = s.upload(ctx, agent, opID, archive)
+	finish()
+	if err != nil {
+		return nil, err
+	}
+	if err = s.verifyUpload(ctx, archive); err != nil {
+		return nil, err
 	}
 	// This is the commit. It also moves the head, which follows from the
 	// manifests that exist, so no state record is needed.
@@ -166,8 +171,8 @@ func (s *session) saveWorkspace(ctx context.Context, opID string, kind Generatio
 func (s *session) upload(ctx context.Context, agent *agentapi.Client, opID string, archive ArchiveInfo) error {
 	config := &s.m.config
 	sum, err := hex.DecodeString(archive.SHA256)
-	if err != nil || len(sum) != sha256.Size || archive.Bytes <= 0 {
-		return errors.New("hakoniwa: agent described its archive wrongly")
+	if err != nil {
+		return fmt.Errorf("hakoniwa: decode SHA-256: %w", err)
 	}
 	if archive.Bytes > config.Limits.GenerationBytes {
 		return fmt.Errorf("%w: archive has %d bytes", ErrQuotaExceeded, archive.Bytes)
