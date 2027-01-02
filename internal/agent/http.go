@@ -32,7 +32,7 @@ func (a *Agent) Handler() http.Handler {
 		return struct{}{}, a.commitUpload(ctx, r.PathValue("op_id"), req)
 	}))
 	signed.Handle("POST /checkpoints/{op_id}/finish", handle(func(_ context.Context, r *http.Request, _ noBody) (any, error) {
-		return struct{}{}, a.finish(r.PathValue("op_id"))
+		return struct{}{}, protocolError(a.workspace.Discard(r.PathValue("op_id")))
 	}))
 	signed.Handle("POST /restore", handle(func(ctx context.Context, _ *http.Request, req agentapi.RestoreRequest) (any, error) {
 		return struct{}{}, a.restore(ctx, req)

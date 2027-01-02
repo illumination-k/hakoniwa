@@ -222,35 +222,35 @@
     "description": "chunks that are in use are collected as garbage"
   },
   {
-    "file": "internal/agent/checkpoint.go",
-    "func": "(*Agent).snapshotOf",
-    "original": "a.prepared.opID == headOpID",
-    "replacement": "a.prepared.opID != \"\"",
+    "file": "workspace/snapshot.go",
+    "func": "(*Workspace).indexOf",
+    "original": "w.prepared.id == base",
+    "replacement": "w.prepared.id != \"\"",
     "description": "a checkpoint that was never committed counts as saved, and its changes are lost"
   },
   {
-    "file": "internal/agent/checkpoint.go",
-    "func": "(*Agent).snapshotOf",
-    "original": "a.saved.opID != headOpID",
+    "file": "workspace/snapshot.go",
+    "func": "(*Workspace).indexOf",
+    "original": "w.saved.id != base",
     "replacement": "false",
     "description": "changes are compared with another generation than the head"
   },
   {
-    "file": "internal/agent/checkpoint.go",
-    "func": "(*Agent).commitUpload",
+    "file": "workspace/snapshot.go",
+    "func": "(*Workspace).Upload",
     "original": "staged.uploaded++",
     "replacement": "",
     "description": "a repeated upload sends chunks again that the storage refuses to overwrite"
   },
   {
-    "file": "internal/agent/transfer.go",
+    "file": "workspace/transfer.go",
     "func": "(*layerReader).next",
     "original": "hex.EncodeToString(l.hash.Sum(nil)) != chunk.SHA256",
     "replacement": "hex.EncodeToString(l.hash.Sum(nil)) == \"\"",
     "description": "a damaged chunk is restored without an error"
   },
   {
-    "file": "internal/agent/transfer.go",
+    "file": "workspace/transfer.go",
     "func": "(*layerReader).next",
     "original": "l.read != chunk.Bytes",
     "replacement": "false",

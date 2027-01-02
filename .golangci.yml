@@ -54,6 +54,15 @@ linters:
             - github.com/illumination-k/hakoniwa/internal/agentapi$
             - github.com/illumination-k/hakoniwa/internal/conformance$
             - github.com/illumination-k/hakoniwa/statestore/objstate$
+        # Of use without the rest. go.work would hide that go.mod lacks a module.
+        workspace:
+          list-mode: strict
+          files:
+            - "${base-path}/workspace/*.go"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/illumination-k/hakoniwa/archive$
 
     gosec:
       severity: medium

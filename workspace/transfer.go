@@ -1,4 +1,4 @@
-package agent
+package workspace
 
 import (
 	"context"
@@ -11,9 +11,28 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-
-	"github.com/illumination-k/hakoniwa/internal/agentapi"
 )
+
+// Target is a presigned PUT.
+type Target struct {
+	URL string
+	// Headers are sent exactly as given.
+	Headers http.Header
+}
+
+// Layer has the chunks of a layer, in order.
+type Layer struct {
+	Chunks []Source
+}
+
+// Source is where to get a chunk.
+type Source struct {
+	// URL is a presigned GET.
+	URL string
+	Chunk
+}
+
+var storage = newStorageClient()
 
 func newStorageClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck,forcetypeassert // documented type
@@ -26,7 +45,9 @@ func newStorageClient() *http.Client {
 	}
 }
 
-func upload(ctx context.Context, storage *http.Client, part *io.SectionReader, target agentapi.Upload) error {
+// Put uploads part. Failures other than a malformed URL are an ErrStorage, and none
+// reveals the URL.
+func Put(ctx context.Context, part *io.SectionReader, target Target) error {
 	req, err := newStorageRequest(ctx, http.MethodPut, target.URL, part)
 	if err != nil {
 		return err
@@ -36,7 +57,7 @@ func upload(ctx context.Context, storage *http.Client, part *io.SectionReader, t
 	}
 	// net/http takes the length from here and ignores the header.
 	req.ContentLength = part.Size()
-	resp, err := doStorage(storage, req)
+	resp, err := doStorage(req)
 	if err != nil {
 		return err
 	}
@@ -47,8 +68,7 @@ func upload(ctx context.Context, storage *http.Client, part *io.SectionReader, t
 // end if all of them are as announced.
 type layerReader struct {
 	ctx    context.Context //nolint:containedctx // for the duration of one restore
-	agent  *Agent
-	chunks []agentapi.Download // the first one is that of body, if that is set
+	chunks []Source        // the first one is that of body, if that is set
 
 	body io.ReadCloser
 	hash hash.Hash
@@ -79,12 +99,12 @@ func (l *layerReader) Read(p []byte) (int, error) {
 	}
 }
 
-func (l *layerReader) open(chunk agentapi.Download) error {
+func (l *layerReader) open(chunk Source) error {
 	req, err := newStorageRequest(l.ctx, http.MethodGet, chunk.URL, http.NoBody)
 	if err != nil {
 		return err
 	}
-	resp, err := doStorage(l.agent.storage, req) //nolint:bodyclose // closed by close
+	resp, err := doStorage(req) //nolint:bodyclose // closed by close
 	if err != nil {
 		return err
 	}
@@ -97,10 +117,10 @@ func (l *layerReader) next() error {
 	l.close()
 	chunk := l.chunks[0]
 	if l.read != chunk.Bytes {
-		return corrupt(fmt.Sprintf("chunk has %d bytes, want %d", l.read, chunk.Bytes))
+		return fail(ErrCorrupt, fmt.Sprintf("chunk has %d bytes, want %d", l.read, chunk.Bytes))
 	}
 	if hex.EncodeToString(l.hash.Sum(nil)) != chunk.SHA256 {
-		return corrupt("chunk does not match its SHA-256")
+		return fail(ErrCorrupt, "chunk does not match its SHA-256")
 	}
 	l.chunks = l.chunks[1:]
 	return nil
@@ -119,13 +139,13 @@ func (l *layerReader) close() {
 func newStorageRequest(ctx context.Context, method, rawURL string, body io.Reader) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil || req.URL.Host == "" {
-		return nil, badRequest("url is malformed")
+		return nil, fail(ErrInvalidArgument, "url is malformed")
 	}
 	return req, nil
 }
 
 // doStorage returns only successful responses.
-func doStorage(storage *http.Client, req *http.Request) (*http.Response, error) {
+func doStorage(req *http.Request) (*http.Response, error) {
 	resp, err := storage.Do(req)
 	if err != nil {
 		if urlErr, ok := errors.AsType[*url.Error](err); ok {
@@ -145,6 +165,4 @@ func doStorage(storage *http.Client, req *http.Request) (*http.Response, error) 
 	return resp, nil
 }
 
-func storageError(err error) error {
-	return &agentapi.Error{Status: http.StatusBadGateway, Code: agentapi.CodeStorage, Message: err.Error()}
-}
+func storageError(err error) error { return &failure{ErrStorage, err} }

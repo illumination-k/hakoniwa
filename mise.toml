@@ -79,13 +79,14 @@ description = "Format Go code with golangci-lint"
 run = [
   "golangci-lint fmt",
   "cd archive && golangci-lint fmt",
+  "cd workspace && golangci-lint fmt",
   "cd examples/agents && GOWORK=off golangci-lint fmt",
 ]
 
 [tasks."lint:golang"]
 description = "Lint Go with go vet, golangci-lint, fmt check, and govulncheck"
-# archive/ and examples/agents/ are modules of their own, which ./... does not include,
-# the latter not even in the workspace, as it only uses the API. Their commands run
+# archive/, workspace/ and examples/agents/ are modules of their own, which ./... does not include,
+# the last not even in the workspace, as it only uses the API. Their commands run
 # after the others, not in a task of their own: golangci-lint refuses to run twice
 # at a time.
 run = [
@@ -98,6 +99,10 @@ run = [
   "cd archive && golangci-lint run",
   "cd archive && golangci-lint fmt --diff",
   "cd archive && govulncheck ./...",
+  "cd workspace && go vet ./...",
+  "cd workspace && golangci-lint run",
+  "cd workspace && golangci-lint fmt --diff",
+  "cd workspace && govulncheck ./...",
   "cd examples/agents && GOWORK=off go vet ./...",
   "cd examples/agents && GOWORK=off golangci-lint run",
   "cd examples/agents && GOWORK=off golangci-lint fmt --diff",
@@ -109,6 +114,7 @@ description = "Run Go tests"
 run = [
   "go test ./...",
   "cd archive && go test ./...",
+  "cd workspace && go test ./...",
   "cd examples/agents && GOWORK=off go test ./...",
 ]
 
@@ -122,10 +128,11 @@ description = "Run the Kubernetes e2e tests (needs Docker, kubectl, openssl and 
 run = "test/e2e/run.sh"
 
 # mutrim is pre-alpha and its last release, v0.1.0, has no `mutrim test` yet, so this
-# pins a commit. archive/ is another module, so it is named by its import path.
+# pins a commit. archive/ and workspace/ are other modules, so they are named by
+# their import paths.
 [vars]
 mutrim = "go run github.com/illumination-k/mutrim/cmd/mutrim@v0.1.1-0.20261228030739-d0b92702947f"
-mutrim_packages = ". ./internal/agent ./statestore/objstate github.com/illumination-k/hakoniwa/archive"
+mutrim_packages = ". ./internal/agent ./statestore/objstate github.com/illumination-k/hakoniwa/archive github.com/illumination-k/hakoniwa/workspace"
 
 # Breaks the code in the ways listed in mutrim.extra.json, each of which a test must
 # notice. The first command fails if an entry no longer applies, as its code changed;

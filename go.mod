@@ -10,6 +10,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.6
 	github.com/aws/smithy-go v1.34.0
 	github.com/illumination-k/hakoniwa/archive v0.0.0
+	github.com/illumination-k/hakoniwa/workspace v0.0.0
 	golang.org/x/sys v0.51.0
 	k8s.io/api v0.38.0
 	k8s.io/apimachinery v0.38.0
