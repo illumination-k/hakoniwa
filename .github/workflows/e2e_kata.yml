@@ -14,6 +14,10 @@ concurrency:
 
 jobs:
   e2e-kata:
+    strategy:
+      fail-fast: false
+      matrix:
+        shim: [qemu, qemu-runtime-rs, clh, clh-runtime-rs]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -49,28 +53,29 @@ jobs:
       - name: Install Kata Containers
         env:
           KATA_VERSION: 4.5.0
+          SHIM: "${{ matrix.shim }}"
         run: |
           helm install kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy \
             --version "${KATA_VERSION}" --namespace kube-system --wait --timeout 15m \
-            --set shims.disableAll=true --set shims.qemu-runtime-rs.enabled=true
+            --set shims.disableAll=true --set "shims.${SHIM}.enabled=true" --set debug=true
           kubectl wait --for=condition=Ready node --all --timeout=300s
           kubectl run kernel --image=busybox:1.37.0 --restart=Never \
-            --overrides='{"spec": {"runtimeClassName": "kata-qemu-runtime-rs"}}' -- uname -a
+            --overrides="{\"spec\": {\"runtimeClassName\": \"kata-${SHIM}\"}}" -- uname -a
           kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/kernel --timeout=120s
           kubectl logs kernel
 
       - name: Run e2e
         env:
           KIND_CLUSTER_NAME: hakoniwa-e2e
-          HAKONIWA_E2E_RUNTIME_CLASS: kata-qemu-runtime-rs
+          HAKONIWA_E2E_RUNTIME_CLASS: "kata-${{ matrix.shim }}"
         run: test/e2e/run.sh
 
       - name: Show cluster state
         if: failure()
         run: |
+          set +e
+          docker exec hakoniwa-e2e-control-plane journalctl --no-pager | grep -iE "kata|qemu|virtiofsd|cloud-hypervisor" | cut -c 1-1000 | tail -n 1500
           kubectl describe pod kernel
           kubectl get pods,jobs,events -A -o wide
-          kubectl logs -n kube-system -l app.kubernetes.io/name=kata-deploy --all-containers --tail=100
           kubectl describe pods -n hakoniwa-sandboxes | grep -v TOKEN
           kubectl logs -n hakoniwa-system deployment/hakoniwa-server --tail=200
-          docker exec hakoniwa-e2e-control-plane journalctl -u containerd --no-pager | grep -iE "kata|error" | tail -n 100
