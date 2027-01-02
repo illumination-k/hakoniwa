@@ -75,21 +75,34 @@ run = [
 
 [tasks."fmt:golang"]
 description = "Format Go code with golangci-lint"
-run = "golangci-lint fmt"
+run = [
+  "golangci-lint fmt",
+  "cd archive && golangci-lint fmt",
+]
 
 [tasks."lint:golang"]
 description = "Lint Go with go vet, golangci-lint, fmt check, and govulncheck"
+# archive/ is a module of its own, which ./... does not include. Its commands run
+# after the others, not in a task of their own: golangci-lint refuses to run twice
+# at a time.
 run = [
   "go vet ./...",
   "go vet -tags e2e ./test/e2e/...",
   "golangci-lint run",
   "golangci-lint fmt --diff",
   "govulncheck ./...",
+  "cd archive && go vet ./...",
+  "cd archive && golangci-lint run",
+  "cd archive && golangci-lint fmt --diff",
+  "cd archive && govulncheck ./...",
 ]
 
 [tasks."test:golang"]
 description = "Run Go tests"
-run = "go test ./..."
+run = [
+  "go test ./...",
+  "cd archive && go test ./...",
+]
 
 [tasks."ci:golang"]
 description = "Run Go lint and test tasks"
@@ -105,7 +118,8 @@ run = "test/e2e/run.sh"
 # themselves, and when several compete they run into the 10 s limit of mutrim, which
 # counts as a kill and which `mutrim test`, unlike `mutrim run`, cannot raise. Rapid gets a fixed seed to make runs comparable, and neither
 # minimizes failures nor writes them to testdata/, as every killed mutant is one.
+# archive/ is another module, so it is named by its import path.
 [tasks."verify:mutrim"]
 description = "Mutation-test the core packages with mutrim (slow, informational)"
 env = { RAPID_SEED = "1", RAPID_SHRINKTIME = "0s", RAPID_NOFAILFILE = "true" }
-run = "go run github.com/illumination-k/mutrim/cmd/mutrim@v0.1.1-0.20261228030739-d0b92702947f test -p 1 -jobs 1 -per-line -matrix first -report html . ./statestore/objstate ./internal/archive"
+run = "go run github.com/illumination-k/mutrim/cmd/mutrim@v0.1.1-0.20261228030739-d0b92702947f test -p 1 -jobs 1 -per-line -matrix first -report html . ./statestore/objstate github.com/illumination-k/hakoniwa/archive"

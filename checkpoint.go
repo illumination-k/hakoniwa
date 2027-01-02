@@ -93,7 +93,11 @@ func (s *session) saveWorkspace(ctx context.Context, opID string, kind Generatio
 	if err != nil {
 		return nil, err
 	}
-	prepared, err := agent.PrepareCheckpoint(ctx, agentapi.PrepareRequest{OpID: opID, MaxBytes: config.Limits.WorkspaceBytes})
+	prepared, err := agent.PrepareCheckpoint(ctx, agentapi.PrepareRequest{
+		OpID:     opID,
+		MaxBytes: config.Limits.WorkspaceBytes,
+		MaxFiles: config.Limits.WorkspaceFiles,
+	})
 	if err != nil {
 		return nil, agentError(err)
 	}

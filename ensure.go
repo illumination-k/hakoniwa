@@ -369,6 +369,7 @@ func (s *session) startSandbox(ctx context.Context, now contents, gen int64) (*S
 		SHA256:   manifest.Archive.SHA256,
 		Bytes:    manifest.Archive.Bytes,
 		MaxBytes: config.Limits.WorkspaceBytes,
+		MaxFiles: config.Limits.WorkspaceFiles,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("restore generation %d: %w", gen, agentError(err))

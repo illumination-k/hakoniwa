@@ -9,8 +9,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/illumination-k/hakoniwa/archive"
 	"github.com/illumination-k/hakoniwa/internal/agentapi"
-	"github.com/illumination-k/hakoniwa/internal/archive"
 )
 
 // restore replaces the workspace. Nothing is touched until the archive is
@@ -21,8 +21,8 @@ func (a *Agent) restore(ctx context.Context, req agentapi.RestoreRequest) error 
 	if err != nil || len(sum) != sha256.Size {
 		return badRequest("sha256 is malformed")
 	}
-	if req.Bytes <= 0 || req.MaxBytes <= 0 {
-		return badRequest("bytes and max_bytes must be positive")
+	if req.Bytes <= 0 || req.MaxBytes <= 0 || req.MaxFiles <= 0 {
+		return badRequest("bytes, max_bytes and max_files must be positive")
 	}
 	if err = a.beginRestore(); err != nil {
 		return err
@@ -49,7 +49,7 @@ func (a *Agent) restore(ctx context.Context, req agentapi.RestoreRequest) error 
 	if err := clearDir(a.config.WorkspaceDir); err != nil {
 		return err
 	}
-	if err := archive.Extract(ctx, file, a.config.WorkspaceDir, req.MaxBytes); err != nil {
+	if err := archive.Extract(ctx, file, a.config.WorkspaceDir, archive.Options{MaxBytes: req.MaxBytes, MaxFiles: req.MaxFiles}); err != nil {
 		return archiveError(err)
 	}
 	return nil

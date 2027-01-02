@@ -61,6 +61,7 @@ type config struct {
 	ActiveDeadlineSeconds int64  `json:"active_deadline_seconds"`
 
 	MaxWorkspaceBytes        int64 `json:"max_workspace_bytes"`
+	MaxWorkspaceFiles        int64 `json:"max_workspace_files"`
 	MaxGenerations           int   `json:"max_generations"`
 	MaxGenerationBytes       int64 `json:"max_generation_bytes"`
 	StartTimeoutSeconds      int64 `json:"start_timeout_seconds"`
@@ -120,6 +121,7 @@ func (c *config) validate() error {
 	for name, value := range map[string]int64{
 		"active_deadline_seconds":    c.ActiveDeadlineSeconds,
 		"max_workspace_bytes":        c.MaxWorkspaceBytes,
+		"max_workspace_files":        c.MaxWorkspaceFiles,
 		"max_generations":            int64(c.MaxGenerations),
 		"max_generation_bytes":       c.MaxGenerationBytes,
 		"start_timeout_seconds":      c.StartTimeoutSeconds,
@@ -157,6 +159,7 @@ func (c *config) azure() azureblob.Config {
 func (c *config) limits() hakoniwa.Limits {
 	return hakoniwa.Limits{
 		WorkspaceBytes:    c.MaxWorkspaceBytes,
+		WorkspaceFiles:    c.MaxWorkspaceFiles,
 		Generations:       c.MaxGenerations,
 		GenerationBytes:   c.MaxGenerationBytes,
 		Sandboxes:         c.MaxSandboxes,

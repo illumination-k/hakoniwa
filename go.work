@@ -1,0 +1,10 @@
+go 1.27.5
+
+use (
+	.
+	./archive
+)
+
+// Without this, the go command looks for v0.0.0 online, although ./archive is in
+// use. Remove it when go.mod requires a released version.
+replace github.com/illumination-k/hakoniwa/archive v0.0.0 => ./archive

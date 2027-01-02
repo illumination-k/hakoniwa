@@ -144,6 +144,8 @@ type PrepareRequest struct {
 	OpID string `json:"op_id"`
 	// MaxBytes limits the uncompressed archive.
 	MaxBytes int64 `json:"max_bytes"`
+	// MaxFiles limits all entries, including directories.
+	MaxFiles int64 `json:"max_files"`
 }
 
 // PrepareResponse identifies the archive that is ready to be uploaded.
@@ -178,6 +180,8 @@ type RestoreRequest struct {
 	Bytes  int64  `json:"bytes"`
 	// MaxBytes limits the uncompressed archive.
 	MaxBytes int64 `json:"max_bytes"`
+	// MaxFiles limits all entries, including directories.
+	MaxFiles int64 `json:"max_files"`
 }
 
 // ErrorCode tells failures apart.
@@ -192,7 +196,8 @@ const (
 	CodeBusy ErrorCode = "busy"
 	// CodeNotQuiescent means that leftover processes could not be stopped.
 	CodeNotQuiescent ErrorCode = "not_quiescent"
-	// CodeTooLarge means that MaxBytes or the request size is exceeded.
+	// CodeTooLarge means that MaxBytes, MaxFiles or the request size is
+	// exceeded.
 	CodeTooLarge ErrorCode = "too_large"
 	// CodeCorrupt means that an archive is not the one that was announced or
 	// is not valid.

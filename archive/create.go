@@ -20,16 +20,26 @@ type File struct {
 	Path   string
 	SHA256 [sha256.Size]byte
 	Size   int64
-	// FileCount is the number of entries other than directories.
+	// FileCount is the number of entries other than directories, unlike what
+	// Options.MaxFiles limits.
 	FileCount int64
 	// Empty means that there are no entries at all.
 	Empty bool
 }
 
 // Create archives the workspace at dir into a new file in tempDir, which must
-// be outside dir. The same tree always yields the same bytes. Nothing may
-// write to dir meanwhile. maxBytes limits the uncompressed size (ErrTooLarge).
-func Create(ctx context.Context, dir, tempDir string, maxBytes int64) (_ *File, err error) {
+// be outside dir. An empty tempDir stands for the default directory for temporary
+// files, as with os.CreateTemp. The same tree always yields the same bytes. Nothing may
+// write to dir meanwhile. If a limit of opts is exceeded or anything else fails,
+// no file is left behind. Bad patterns fail with a PatternError.
+func Create(ctx context.Context, dir, tempDir string, opts Options) (_ *File, err error) {
+	if err = opts.checkLimits(); err != nil {
+		return nil, err
+	}
+	if err = checkPatterns(opts.Patterns); err != nil {
+		return nil, err
+	}
+	opts = opts.withDefaults()
 	out, err := os.CreateTemp(tempDir, "hk-archive-*.tar.zst")
 	if err != nil {
 		return nil, err
@@ -48,13 +58,17 @@ func Create(ctx context.Context, dir, tempDir string, maxBytes int64) (_ *File, 
 		return nil, err
 	}
 	defer func() { _ = compressor.Close() }() // closing twice is harmless
+	stream := &limitWriter{w: compressor, kind: LimitBytes, limit: opts.MaxBytes}
 	c := creator{
-		tar:   tar.NewWriter(&limitWriter{w: compressor, left: maxBytes}),
-		links: map[inode]string{},
+		stream: stream,
+		tar:    tar.NewWriter(stream),
+		opts:   opts,
+		links:  map[inode]string{},
 	}
 	if err = c.addTree(ctx, dir); err != nil {
 		return nil, err
 	}
+	stream.entry = "" // the end of the archive belongs to none
 	if err = errors.Join(c.tar.Close(), compressor.Close()); err != nil {
 		return nil, err
 	}
@@ -62,16 +76,19 @@ func Create(ctx context.Context, dir, tempDir string, maxBytes int64) (_ *File, 
 	if err != nil {
 		return nil, err
 	}
-	return &File{Path: out.Name(), SHA256: [sha256.Size]byte(hash.Sum(nil)), Size: info.Size(), FileCount: c.files, Empty: c.files == 0 && c.dirs == 0}, nil
+	return &File{Path: out.Name(), SHA256: [sha256.Size]byte(hash.Sum(nil)), Size: info.Size(), FileCount: c.files, Empty: c.entries == 0}, nil
 }
 
 type inode struct{ dev, ino uint64 }
 
 type creator struct {
-	tar   *tar.Writer
-	links map[inode]string // entry names of files that have several links
-	files int64
-	dirs  int64
+	stream *limitWriter // what tar writes to
+	tar    *tar.Writer
+	opts   Options
+	links  map[inode]string // entry names of files that have several links
+	// entries is what Options.MaxFiles limits, files is File.FileCount.
+	entries int64
+	files   int64
 }
 
 func (c *creator) addTree(ctx context.Context, dir string) error {
@@ -96,7 +113,7 @@ func (c *creator) addTree(ctx context.Context, dir string) error {
 		if rel == "." {
 			return nil
 		}
-		if excluded(rel) {
+		if excluded(c.opts.Patterns, rel) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
@@ -111,16 +128,20 @@ func (c *creator) addTree(ctx context.Context, dir string) error {
 }
 
 func (c *creator) add(ctx context.Context, root *os.Root, rel string, info fs.FileInfo) error {
+	name := Root + "/" + rel
+	c.stream.entry = name
 	header := &tar.Header{
 		Format: tar.FormatPAX,
-		Name:   Root + "/" + rel,
+		Name:   name,
 		Mode:   int64(info.Mode().Perm()),
 	}
 	switch info.Mode().Type() {
 	case fs.ModeDir:
 		header.Typeflag = tar.TypeDir
 		header.Name += "/"
-		c.dirs++
+		if err := c.countEntry(name); err != nil {
+			return err
+		}
 		return c.tar.WriteHeader(header)
 	case fs.ModeSymlink:
 		target, err := root.Readlink(rel)
@@ -129,14 +150,21 @@ func (c *creator) add(ctx context.Context, root *os.Root, rel string, info fs.Fi
 		}
 		header.Typeflag = tar.TypeSymlink
 		header.Linkname = target
-		c.files++
+		if err := c.countFile(name); err != nil {
+			return err
+		}
 		return c.tar.WriteHeader(header)
 	case 0:
-		c.files++
-		if first, ok := c.firstLink(header.Name, info); ok {
+		if err := c.countFile(name); err != nil {
+			return err
+		}
+		if first, ok := c.firstLink(name, info); ok {
 			header.Typeflag = tar.TypeLink
 			header.Linkname = first
 			return c.tar.WriteHeader(header)
+		}
+		if info.Size() > c.opts.MaxSingleFile {
+			return &LimitError{Kind: LimitSingleFile, Limit: c.opts.MaxSingleFile, Actual: info.Size(), Entry: name}
 		}
 		header.Typeflag = tar.TypeReg
 		header.Size = info.Size()
@@ -145,6 +173,18 @@ func (c *creator) add(ctx context.Context, root *os.Root, rel string, info fs.Fi
 	default:
 		return nil
 	}
+}
+
+func (c *creator) countFile(name string) error {
+	c.files++
+	return c.countEntry(name)
+}
+
+func (c *creator) countEntry(name string) error {
+	if c.entries++; c.entries > c.opts.MaxFiles {
+		return &LimitError{Kind: LimitFiles, Limit: c.opts.MaxFiles, Actual: c.entries, Entry: name}
+	}
+	return nil
 }
 
 // firstLink returns the entry already written for the same file, if any.
@@ -180,5 +220,6 @@ func (c *creator) addContent(ctx context.Context, root *os.Root, rel string, hea
 	if _, err := io.CopyN(c.tar, contextReader{ctx, file}, header.Size); err != nil {
 		return fmt.Errorf("archive: read %s: %w", rel, err)
 	}
-	return nil
+	// The padding would otherwise be written, and limited, with the next entry.
+	return c.tar.Flush()
 }

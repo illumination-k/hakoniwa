@@ -21,7 +21,10 @@ import (
 	"github.com/illumination-k/hakoniwa/internal/fake"
 )
 
-const maxBytes = 10 << 20
+const (
+	maxBytes = 10 << 20
+	maxFiles = 1000
+)
 
 // sandbox is an agent served over HTTP. As it is not PID 1, stopping processes
 // is replaced by a counter.
@@ -131,7 +134,7 @@ func TestRequestsMustBeSigned(t *testing.T) {
 	must(t, client.Health(t.Context()))
 	_, execErr := client.Exec(t.Context(), shell("e1", "touch ran"))
 	_, getErr := client.GetExec(t.Context(), "e1")
-	_, prepareErr := client.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: "op", MaxBytes: 1})
+	_, prepareErr := client.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: "op", MaxBytes: 1, MaxFiles: maxFiles})
 	_, statusErr := client.Status(t.Context())
 	for name, err := range map[string]error{
 		"status":        statusErr,
@@ -290,7 +293,7 @@ func TestLeftoverProcessesPreventOperations(t *testing.T) {
 	if r := s.run(t, shell("e1", "touch ran")); r.Status != agentapi.ExecFailed || s.exists("ran") {
 		t.Errorf("exec = %+v, want failed without running", r)
 	}
-	_, prepareErr := s.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: "op", MaxBytes: maxBytes})
+	_, prepareErr := s.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: "op", MaxBytes: maxBytes, MaxFiles: maxFiles})
 	wantCode(t, "prepare", prepareErr, agentapi.CodeNotQuiescent)
 	s.stopErr.Store(nil)
 	if r := s.run(t, shell("e2", "true")); r.Status != agentapi.ExecCompleted {
@@ -321,12 +324,12 @@ func (s storage) presignGet(t *testing.T, key string, p *agentapi.PrepareRespons
 	t.Helper()
 	url, err := s.PresignGet(t.Context(), key, time.Minute)
 	must(t, err)
-	return agentapi.RestoreRequest{URL: url, SHA256: p.SHA256, Bytes: p.Bytes, MaxBytes: maxBytes}
+	return agentapi.RestoreRequest{URL: url, SHA256: p.SHA256, Bytes: p.Bytes, MaxBytes: maxBytes, MaxFiles: maxFiles}
 }
 
 func (s *sandbox) prepare(t *testing.T, opID string) *agentapi.PrepareResponse {
 	t.Helper()
-	p, err := s.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: opID, MaxBytes: maxBytes})
+	p, err := s.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: opID, MaxBytes: maxBytes, MaxFiles: maxFiles})
 	must(t, err)
 	return p
 }
@@ -387,10 +390,10 @@ func TestCheckpointAndRestore(t *testing.T) {
 func TestCheckpointNeedsQuiescence(t *testing.T) {
 	s := newSandbox(t)
 	release, result := s.block(t, "e1")
-	_, err := s.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: "op", MaxBytes: maxBytes})
+	_, err := s.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: "op", MaxBytes: maxBytes, MaxFiles: maxFiles})
 	wantCode(t, "prepare", err, agentapi.CodeBusy)
 	wantCode(t, "restore", s.Restore(t.Context(), agentapi.RestoreRequest{
-		URL: "http://storage.invalid", SHA256: strings.Repeat("0", 64), Bytes: 1, MaxBytes: 1,
+		URL: "http://storage.invalid", SHA256: strings.Repeat("0", 64), Bytes: 1, MaxBytes: 1, MaxFiles: maxFiles,
 	}), agentapi.CodeBusy)
 	release()
 	<-result
@@ -437,11 +440,30 @@ func TestNewOperationDropsAbandonedCheckpoint(t *testing.T) {
 func TestPrepareLimitsSize(t *testing.T) {
 	s := newSandbox(t)
 	s.write(t, "big", strings.Repeat("x", 100_000))
-	_, err := s.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: "op", MaxBytes: 50_000})
+	_, err := s.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: "op", MaxBytes: 50_000, MaxFiles: maxFiles})
 	wantCode(t, "prepare", err, agentapi.CodeTooLarge)
 	if s.archives(t) != 0 {
 		t.Error("the partial archive was left behind")
 	}
+}
+
+func TestFileLimitAppliesBothWays(t *testing.T) {
+	s, store := newSandbox(t), newStorage(t)
+	s.write(t, "one", "")
+	s.write(t, "two", "")
+	_, err := s.PrepareCheckpoint(t.Context(), agentapi.PrepareRequest{OpID: "op1", MaxBytes: maxBytes, MaxFiles: 1})
+	wantCode(t, "prepare", err, agentapi.CodeTooLarge)
+	if s.archives(t) != 0 {
+		t.Error("the partial archive was left behind")
+	}
+
+	p := s.prepare(t, "op2")
+	must(t, s.CommitUpload(t.Context(), "op2", store.presignPut(t, p)))
+	req := store.presignGet(t, "archive", p)
+	req.MaxFiles = 1
+	wantCode(t, "restore", s.Restore(t.Context(), req), agentapi.CodeTooLarge)
+	req.MaxFiles = 2
+	must(t, s.Restore(t.Context(), req))
 }
 
 func TestUploadFailuresCanBeRetried(t *testing.T) {
