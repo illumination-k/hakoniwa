@@ -9,8 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/illumination-k/hakoniwa"
 )
 
 // Suite has the cases for an implementation of S.
@@ -94,6 +97,38 @@ func ForEachParallel(n int, f func(i int) error) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// OneWinner calls write(0..writers-1) at the same time. It returns which one
+// succeeded, and an error unless all others got an ErrConflict.
+func OneWinner(writers int, write func(w int) error) (winner int, err error) {
+	errs := make([]error, writers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for w := range writers {
+		wg.Go(func() {
+			<-start
+			errs[w] = write(w)
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	winner = -1
+	for w, err := range errs {
+		switch {
+		case err == nil && winner >= 0:
+			return -1, fmt.Errorf("writers %d and %d both succeeded", winner, w)
+		case err == nil:
+			winner = w
+		case !errors.Is(err, hakoniwa.ErrConflict):
+			return -1, fmt.Errorf("writer %d: %w, want ErrConflict", w, err)
+		}
+	}
+	if winner < 0 {
+		return -1, errors.New("no writer succeeded")
+	}
+	return winner, nil
 }
 
 // WantError returns an error unless got is want.

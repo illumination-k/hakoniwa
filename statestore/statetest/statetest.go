@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -104,31 +103,11 @@ func checkAppendConflict(ctx context.Context, states hakoniwa.StateStore, namesp
 func checkConcurrentAppend(ctx context.Context, states hakoniwa.StateStore, namespace string) error {
 	const revs, writers = 10, 16
 	for rev := int64(1); rev <= revs; rev++ {
-		errs := make([]error, writers)
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		for w := range writers {
-			wg.Go(func() {
-				<-start
-				errs[w] = states.AppendState(ctx, namespace, sessionID, record(namespace, sessionID, rev, writerOpID(w)))
-			})
-		}
-		close(start)
-		wg.Wait()
-
-		winner := -1
-		for w, err := range errs {
-			switch {
-			case err == nil && winner >= 0:
-				return fmt.Errorf("rev %d: writers %d and %d both succeeded", rev, winner, w)
-			case err == nil:
-				winner = w
-			case !errors.Is(err, hakoniwa.ErrConflict):
-				return fmt.Errorf("rev %d: writer %d: %w, want ErrConflict", rev, w, err)
-			}
-		}
-		if winner < 0 {
-			return fmt.Errorf("rev %d: no writer succeeded", rev)
+		winner, err := conformance.OneWinner(writers, func(w int) error {
+			return states.AppendState(ctx, namespace, sessionID, record(namespace, sessionID, rev, writerOpID(w)))
+		})
+		if err != nil {
+			return fmt.Errorf("rev %d: %w", rev, err)
 		}
 		rec, err := states.LoadState(ctx, namespace, sessionID)
 		if err != nil {

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"testing"
 
 	"github.com/illumination-k/hakoniwa"
@@ -51,31 +50,11 @@ func checkConcurrentCreate(ctx context.Context, bucket objstate.Bucket, namespac
 	const rounds, writers = 10, 16
 	for round := range rounds {
 		key := fmt.Sprintf("%s/%d", namespace, round)
-		errs := make([]error, writers)
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		for w := range writers {
-			wg.Go(func() {
-				<-start
-				errs[w] = bucket.Create(ctx, key, fmt.Appendf(nil, "writer %d", w))
-			})
-		}
-		close(start)
-		wg.Wait()
-
-		winner := -1
-		for w, err := range errs {
-			switch {
-			case err == nil && winner >= 0:
-				return fmt.Errorf("round %d: writers %d and %d both succeeded", round, winner, w)
-			case err == nil:
-				winner = w
-			case !errors.Is(err, hakoniwa.ErrConflict):
-				return fmt.Errorf("round %d: writer %d: %w, want ErrConflict", round, w, err)
-			}
-		}
-		if winner < 0 {
-			return fmt.Errorf("round %d: no writer succeeded", round)
+		winner, err := conformance.OneWinner(writers, func(w int) error {
+			return bucket.Create(ctx, key, fmt.Appendf(nil, "writer %d", w))
+		})
+		if err != nil {
+			return fmt.Errorf("round %d: %w", round, err)
 		}
 		if err := wantBody(ctx, bucket, key, fmt.Appendf(nil, "writer %d", winner)); err != nil {
 			return fmt.Errorf("round %d: %w", round, err)
