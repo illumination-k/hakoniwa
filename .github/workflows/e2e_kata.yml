@@ -72,8 +72,13 @@ jobs:
 
       - name: Show cluster state
         if: failure()
+        env:
+          SHIM: "${{ matrix.shim }}"
         run: |
           set +e
+          kubectl run debug --image=busybox:1.37.0 --restart=Never \
+            --overrides="{\"spec\": {\"runtimeClassName\": \"kata-${SHIM}-debug\"}}" -- uname -a
+          kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/debug --timeout=40s
           docker exec hakoniwa-e2e-control-plane journalctl --no-pager | grep -iE "kata|qemu|virtiofsd|cloud-hypervisor" | cut -c 1-1000 | tail -n 1500
           kubectl describe pod kernel
           kubectl get pods,jobs,events -A -o wide
