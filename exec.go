@@ -34,16 +34,18 @@ type ExecRequest struct {
 type ExecStatus string
 
 // Exec states. A command that ran to its end is completed whatever its exit
-// code; failed means that it was never started.
+// code; failed means that it was never started. Canceled ones may not have
+// been started either.
 const (
 	ExecRunning   ExecStatus = "running"
 	ExecCompleted ExecStatus = "completed"
 	ExecTimedOut  ExecStatus = "timed_out"
+	ExecCanceled  ExecStatus = "canceled"
 	ExecFailed    ExecStatus = "failed"
 )
 
-// ExecResult describes an exec. Only ExecID, Status and StartedAt are set
-// while it is running.
+// ExecResult describes an exec. While it is running, the output is what there
+// is so far.
 type ExecResult struct {
 	ExecID string
 	Status ExecStatus
@@ -198,33 +200,56 @@ func (s *session) followExec(ctx context.Context, execID string) {
 // GetExec returns an exec without waiting for it. The sandbox keeps the last
 // 32 results, and they are gone with it.
 func (m *Manager) GetExec(ctx context.Context, namespace, id, execID string) (*ExecResult, error) {
+	result, _, err := m.askExec(ctx, namespace, id, execID, (*agentapi.Client).GetExec)
+	return result, err
+}
+
+// CancelExec kills a running command with everything it started, and returns
+// its result once the session is free again. A command that has ended already
+// keeps its result.
+func (m *Manager) CancelExec(ctx context.Context, namespace, id, execID string) (*ExecResult, error) {
+	result, op, err := m.askExec(ctx, namespace, id, execID, (*agentapi.Client).CancelExec)
+	if err != nil || op == nil {
+		return result, err
+	}
+	return wait[*ExecResult](ctx, op)
+}
+
+// askExec asks the agent about an exec. It also returns the operation that runs
+// the exec, if any.
+func (m *Manager) askExec(
+	ctx context.Context, namespace, id, execID string, ask func(*agentapi.Client, context.Context, string) (*agentapi.ExecResult, error),
+) (*ExecResult, *operation, error) {
 	if !agentapi.ValidID(execID) {
-		return nil, fmt.Errorf("%w: exec ID", ErrInvalidArgument)
+		return nil, nil, fmt.Errorf("%w: exec ID", ErrInvalidArgument)
 	}
 	s, err := m.acquire(namespace, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer m.release(s)
 	if err = s.lock(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	err = s.ready()
-	sandbox := s.sandbox
+	sandbox, op := s.sandbox, s.op
+	if op != nil && (op.typ != OpExec || op.target != execID) {
+		op = nil
+	}
 	s.mu.Unlock()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	agent, err := s.agent(sandbox)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	result, err := agent.GetExec(ctx, execID)
+	result, err := ask(agent, ctx, execID)
 	if failure, ok := errors.AsType[*agentapi.Error](err); ok && failure.Code == agentapi.CodeNotFound {
-		return nil, ErrExecNotFound
+		return nil, nil, ErrExecNotFound
 	}
 	if err != nil {
-		return nil, agentError(err)
+		return nil, nil, agentError(err)
 	}
-	return newExecResult(result), nil
+	return newExecResult(result), op, nil
 }

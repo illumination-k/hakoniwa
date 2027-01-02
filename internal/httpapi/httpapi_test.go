@@ -342,6 +342,19 @@ func TestPending(t *testing.T) {
 	wantFields(t, r, object{"status": "completed", "stdout": "ZG9uZQo="})
 }
 
+func TestCancelExec(t *testing.T) {
+	t.Parallel()
+	e := newReadyEnv(t)
+	e.want(200, "PUT", path, "")
+	r := e.want(202, "POST", path+"/exec", `{"exec_id":"one","command":["sh","-c","echo out; exec sleep 1000"],"wait_seconds":1}`)
+	wantFields(t, r, object{"status": "running"})
+	wantFields(t, e.want(200, "GET", path+"/execs/one", ""), object{"status": "running", "stdout": "b3V0Cg=="})
+	for range 2 {
+		wantFields(t, e.want(200, "POST", path+"/execs/one/cancel", ""), object{"status": "canceled", "stdout": "b3V0Cg=="})
+	}
+	e.wantError(404, "exec_not_found", "POST", path+"/execs/two/cancel", "")
+}
+
 func TestNewRefusesKeys(t *testing.T) {
 	t.Parallel()
 	for name, keys := range map[string]map[string]string{

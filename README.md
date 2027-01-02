@@ -112,17 +112,34 @@ L2 が成果を /shared/session に置く
 
 Go ライブラリの `hakoniwa.Manager` が全操作を提供します。`hakoniwa serve` は同じ操作をそのまま REST で公開します。
 
-| `hakoniwa.Manager` | REST (`hakoniwa serve`)              | 概要                                                 |
-| ------------------ | ------------------------------------ | ---------------------------------------------------- |
-| `Ensure`           | `PUT /v1/sessions/{id}`              | セッションを作成、または最新世代から再開する         |
-| `Get`              | `GET /v1/sessions/{id}`              | セッションの状態を取得する                           |
-| `List`             | `GET /v1/sessions`                   | セッション一覧を取得する                             |
-| `Exec`             | `POST /v1/sessions/{id}/exec`        | コマンドを実行する（停止中のセッションは起こさない） |
-| `GetExec`          | `GET /v1/sessions/{id}/execs/{exec}` | 実行結果を取得する                                   |
-| `Checkpoint`       | `POST /v1/sessions/{id}/checkpoints` | `/workspace` の変更分を新しい世代として保存する      |
-| `ListGenerations`  | `GET /v1/sessions/{id}/generations`  | コミット済み世代の一覧を取得する                     |
-| `Restore`          | `POST /v1/sessions/{id}/restore`     | 指定世代から新しい sandbox を起動して復帰する        |
-| `Destroy`          | `DELETE /v1/sessions/{id}`           | セッションを終了し、保持期間後にデータを削除する     |
+| `hakoniwa.Manager` | REST (`hakoniwa serve`)                      | 概要                                                 |
+| ------------------ | -------------------------------------------- | ---------------------------------------------------- |
+| `Ensure`           | `PUT /v1/sessions/{id}`                      | セッションを作成、または最新世代から再開する         |
+| `Get`              | `GET /v1/sessions/{id}`                      | セッションの状態を取得する                           |
+| `List`             | `GET /v1/sessions`                           | セッション一覧を取得する                             |
+| `Exec`             | `POST /v1/sessions/{id}/exec`                | コマンドを実行する（停止中のセッションは起こさない） |
+| `GetExec`          | `GET /v1/sessions/{id}/execs/{exec}`         | 実行結果（実行中はそこまでの出力）を取得する         |
+| `CancelExec`       | `POST /v1/sessions/{id}/execs/{exec}/cancel` | 実行中のコマンドを強制終了する                       |
+| `Checkpoint`       | `POST /v1/sessions/{id}/checkpoints`         | `/workspace` の変更分を新しい世代として保存する      |
+| `ListGenerations`  | `GET /v1/sessions/{id}/generations`          | コミット済み世代の一覧を取得する                     |
+| `Restore`          | `POST /v1/sessions/{id}/restore`             | 指定世代から新しい sandbox を起動して復帰する        |
+| `Destroy`          | `DELETE /v1/sessions/{id}`                   | セッションを終了し、保持期間後にデータを削除する     |
+
+## デモ
+
+[examples/agents](examples/agents) は 3 層モデルをそのまま画面にしたものです。main（L1）と会話すると、main が仕事を切り分け、sandbox を 1 つずつ持つセッション（L2）へ並行で任せます。どちらの中身も本物のコーディングエージェントです。各セッションはターンごとに checkpoint され、差分を見て任意の世代へ戻せます。
+
+![main が API とフロントエンドを 2 つの sandbox に並行で任せ、期限を追加し、API だけ世代 1 に戻す（作業中は早送り）](docs/demo.webp)
+
+```bash
+kind create cluster
+examples/agents/run.sh                                    # 必要なものは run.sh の冒頭を参照
+examples/agents/run.sh -script examples/agents/demo.json  # モデルの応答だけ台本。コマンドは sandbox で実際に動く
+```
+
+Ctrl-C で終了すると、sandbox、デプロイしたもの、エージェントの会話履歴を削除します。クラスタは残ります。
+
+エージェントは sandbox の外で、組み込みツールをすべて外して動きます。使えるのは MCP で渡す `delegate`（main）と `run`（セッション。sandbox 内での実行）だけなので、認証情報は sandbox に渡りません。
 
 ## 差し替え点（3 interface）
 

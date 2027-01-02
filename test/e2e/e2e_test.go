@@ -307,6 +307,29 @@ func TestExec(t *testing.T) {
 	s.wantOutput(find, "0\n")
 }
 
+func TestCancelExec(t *testing.T) {
+	s := newSession(t)
+	s.ensure("created", object{})
+	// Also what has left the process group of the command.
+	s.call(202, "POST", "/exec", object{
+		"exec_id": "endless", "wait_seconds": 1,
+		"command": []string{"bash", "-c", "setsid sleep 4321 & echo started; wait"},
+	}, nil)
+	var got struct {
+		Status string
+		Stdout []byte
+	}
+	s.call(200, "GET", "/execs/endless", nil, &got)
+	if got.Status != "running" || string(got.Stdout) != "started\n" {
+		t.Errorf("result = %s, %q", got.Status, got.Stdout)
+	}
+	s.call(200, "POST", "/execs/endless/cancel", nil, &got)
+	if got.Status != "canceled" {
+		t.Errorf("status = %s", got.Status)
+	}
+	s.wantOutput(`grep -lx sleep /proc/[0-9]*/comm 2>/dev/null | wc -l`, "0\n")
+}
+
 // TestCheckpoints is the part that also runs on Azurite.
 func TestCheckpoints(t *testing.T) {
 	s := newSession(t)

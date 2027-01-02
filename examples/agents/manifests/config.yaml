@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hakoniwa-server
+  namespace: hakoniwa-system
+data:
+  config.yaml: |
+    s3_bucket: hakoniwa
+    s3_region: us-east-1
+    s3_endpoint: http://rustfs.hakoniwa-demo.svc.cluster.local:9000
+    s3_path_style: true
+    sandbox_image: hakoniwa-sandbox:demo
+    agent_image: hakoniwa-agent:demo
+    sandbox_cpu: 250m
+    sandbox_memory: 512Mi

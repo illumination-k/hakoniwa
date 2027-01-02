@@ -65,6 +65,16 @@ func (c *Client) GetExec(ctx context.Context, execID string) (*ExecResult, error
 	return &result, nil
 }
 
+// CancelExec kills an exec and returns its final state. It does nothing to one
+// that has ended.
+func (c *Client) CancelExec(ctx context.Context, execID string) (*ExecResult, error) {
+	var result ExecResult
+	if err := c.call(ctx, http.MethodPost, "/execs/"+url.PathEscape(execID)+"/cancel", nil, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 // PrepareCheckpoint archives what changed in the workspace. Repeating it with the
 // same OpID returns the archive that is already there.
 func (c *Client) PrepareCheckpoint(ctx context.Context, req PrepareRequest) (*PrepareResponse, error) {

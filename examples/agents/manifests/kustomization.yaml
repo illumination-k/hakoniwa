@@ -1,0 +1,25 @@
+# The deployment as in deploy/, plus object storage that goes with its Pod.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../deploy
+  - rustfs.yaml
+images:
+  - name: hakoniwa-server
+    newTag: demo
+patches:
+  - path: config.yaml
+  - target:
+      kind: NetworkPolicy
+      name: sandboxes
+    patch: |
+      - op: replace
+        path: /spec/egress/1
+        value:
+          to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: hakoniwa-demo
+          ports:
+            - protocol: TCP
+              port: 9000

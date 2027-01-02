@@ -18,10 +18,25 @@ import (
 
 // execution is one command, running or finished.
 type execution struct {
-	id   string
-	done chan struct{} // closed once result is final
-	// result is guarded by Agent.mu. It is replaced, never modified.
-	result agentapi.ExecResult
+	id     string
+	ctx    context.Context //nolint:containedctx // canceled to kill the command
+	cancel context.CancelFunc
+	done   chan struct{} // closed once result is final
+
+	// The rest is guarded by Agent.mu. result is replaced, never modified. The
+	// captures are nil unless the command is running.
+	result         agentapi.ExecResult
+	stdout, stderr *capture
+}
+
+// state requires Agent.mu.
+func (e *execution) state() *agentapi.ExecResult {
+	result := e.result
+	if e.stdout != nil {
+		result.Stdout, result.StdoutTruncated = e.stdout.tail.result()
+		result.Stderr, result.StderrTruncated = e.stderr.tail.result()
+	}
+	return &result
 }
 
 // exec runs a command, or joins the one that has the same ID. The command
@@ -34,12 +49,28 @@ func (a *Agent) exec(ctx context.Context, req agentapi.ExecRequest) (*agentapi.E
 	if err != nil {
 		return nil, err
 	}
+	return a.waitExec(ctx, e)
+}
+
+func (a *Agent) waitExec(ctx context.Context, e *execution) (*agentapi.ExecResult, error) {
 	select {
 	case <-e.done:
 		return a.getExec(e), nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// cancelExec kills a command, if it is still running, and waits for its end.
+func (a *Agent) cancelExec(ctx context.Context, id string) (*agentapi.ExecResult, error) {
+	a.mu.Lock()
+	e := a.findExec(id)
+	a.mu.Unlock()
+	if e == nil {
+		return nil, errNoExec
+	}
+	e.cancel()
+	return a.waitExec(ctx, e)
 }
 
 func (a *Agent) startExec(ctx context.Context, req agentapi.ExecRequest) (*execution, error) {
@@ -51,8 +82,12 @@ func (a *Agent) startExec(ctx context.Context, req agentapi.ExecRequest) (*execu
 	if err := a.begin("exec " + req.ExecID); err != nil {
 		return nil, err
 	}
+	ctx = context.WithoutCancel(ctx)
+	execCtx, cancel := context.WithCancel(ctx)
 	e := &execution{
 		id:     req.ExecID,
+		ctx:    execCtx,
+		cancel: cancel,
 		done:   make(chan struct{}),
 		result: agentapi.ExecResult{ExecID: req.ExecID, Status: agentapi.ExecRunning, StartedAt: time.Now().UTC()},
 	}
@@ -62,15 +97,16 @@ func (a *Agent) startExec(ctx context.Context, req agentapi.ExecRequest) (*execu
 		clear(a.execs[:excess])
 		a.execs = a.execs[excess:]
 	}
-	go a.runExec(context.WithoutCancel(ctx), e, req, e.result)
+	go a.runExec(ctx, e, req, e.result)
 	return e, nil
 }
 
 func (a *Agent) runExec(ctx context.Context, e *execution, req agentapi.ExecRequest, result agentapi.ExecResult) {
+	defer e.cancel()
 	// The previous exec already did this. Make sure, as it may have failed.
 	err := a.stopProcesses(ctx)
 	if err == nil {
-		err = a.runCommand(ctx, req, &result)
+		err = a.runCommand(ctx, e, req, &result)
 	}
 	if err != nil {
 		result.Status = agentapi.ExecFailed
@@ -80,7 +116,7 @@ func (a *Agent) runExec(ctx context.Context, e *execution, req agentapi.ExecRequ
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	e.result = result
+	e.result, e.stdout, e.stderr = result, nil, nil
 	a.current = ""
 	close(e.done)
 }
@@ -99,25 +135,25 @@ func (a *Agent) findExec(id string) *execution {
 func (a *Agent) getExec(e *execution) *agentapi.ExecResult {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	result := e.result
-	return &result
+	return e.state()
 }
+
+var errNoExec = &agentapi.Error{Status: http.StatusNotFound, Code: agentapi.CodeNotFound, Message: "no such exec"}
 
 func (a *Agent) getExecByID(id string) (*agentapi.ExecResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	e := a.findExec(id)
 	if e == nil {
-		return nil, &agentapi.Error{Status: http.StatusNotFound, Code: agentapi.CodeNotFound, Message: "no such exec"}
+		return nil, errNoExec
 	}
-	result := e.result
-	return &result, nil
+	return e.state(), nil
 }
 
-// runCommand runs the command to its end, stops whatever it left behind and
-// fills in result. An error means that the command was not started.
-func (a *Agent) runCommand(ctx context.Context, req agentapi.ExecRequest, result *agentapi.ExecResult) error {
-	commandCtx, cancel := context.WithTimeout(ctx, req.Timeout())
+// runCommand runs the command until it ends or e is canceled, which ctx is not,
+// stops whatever it left behind and fills in result. An error means that the command was not started.
+func (a *Agent) runCommand(ctx context.Context, e *execution, req agentapi.ExecRequest, result *agentapi.ExecResult) error {
+	commandCtx, cancel := context.WithTimeout(e.ctx, req.Timeout())
 	defer cancel()
 
 	cmd := exec.CommandContext(commandCtx, req.Command[0], req.Command[1:]...) //nolint:gosec // running commands is the purpose
@@ -131,14 +167,14 @@ func (a *Agent) runCommand(ctx context.Context, req agentapi.ExecRequest, result
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	timedOut := false
+	killed := false
 	cmd.Cancel = func() error {
 		// Whether the command itself was still there decides the outcome, so it
 		// goes first: killing the group could let Wait collect it before.
 		if err := cmd.Process.Kill(); err != nil {
 			return err
 		}
-		timedOut = true
+		killed = true
 		// stopProcesses gets the rest; killing the group here makes timeouts
 		// work for ordinary children when the agent is not PID 1.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -159,10 +195,17 @@ func (a *Agent) runCommand(ctx context.Context, req agentapi.ExecRequest, result
 	// still hold them.
 	cmd.Stdout, cmd.Stderr = stdout.writer, stderr.writer
 	if err := start(cmd, req.Stdin); err != nil {
+		if e.ctx.Err() != nil {
+			result.Status = agentapi.ExecCanceled
+			return nil
+		}
 		return err
 	}
 	stdout.start()
 	stderr.start()
+	a.mu.Lock()
+	e.stdout, e.stderr = stdout, stderr
+	a.mu.Unlock()
 
 	waitErr := cmd.Wait()
 	if err := a.stopProcesses(ctx); err != nil {
@@ -171,8 +214,11 @@ func (a *Agent) runCommand(ctx context.Context, req agentapi.ExecRequest, result
 	}
 	result.Stdout, result.StdoutTruncated = stdout.finish()
 	result.Stderr, result.StderrTruncated = stderr.finish()
-	if timedOut {
+	if killed {
 		result.Status = agentapi.ExecTimedOut
+		if errors.Is(commandCtx.Err(), context.Canceled) {
+			result.Status = agentapi.ExecCanceled
+		}
 		return nil
 	}
 	if _, ok := errors.AsType[*exec.ExitError](waitErr); waitErr != nil && !ok {

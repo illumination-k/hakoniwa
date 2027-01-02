@@ -22,6 +22,9 @@ func (a *Agent) Handler() http.Handler {
 	signed.Handle("GET /execs/{exec_id}", handle(func(_ context.Context, r *http.Request, _ noBody) (any, error) {
 		return a.getExecByID(r.PathValue("exec_id"))
 	}))
+	signed.Handle("POST /execs/{exec_id}/cancel", handle(func(ctx context.Context, r *http.Request, _ noBody) (any, error) {
+		return a.cancelExec(ctx, r.PathValue("exec_id"))
+	}))
 	signed.Handle("POST /checkpoints/prepare", handle(func(ctx context.Context, _ *http.Request, req agentapi.PrepareRequest) (any, error) {
 		return a.prepare(ctx, req)
 	}))

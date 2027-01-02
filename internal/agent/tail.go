@@ -1,13 +1,19 @@
 package agent
 
+import "sync"
+
 // tail keeps the last max bytes written to it.
 type tail struct {
-	max       int
+	max int
+
+	mu        sync.Mutex // guards the fields below
 	buf       []byte
 	truncated bool
 }
 
 func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	n := len(p)
 	if n > t.max {
 		p = p[n-t.max:]
@@ -21,6 +27,7 @@ func (t *tail) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// trim requires t.mu.
 func (t *tail) trim(keep int) {
 	if excess := len(t.buf) - keep; excess > 0 {
 		t.buf = t.buf[:copy(t.buf, t.buf[excess:])]
@@ -28,9 +35,11 @@ func (t *tail) trim(keep int) {
 	}
 }
 
-// result returns the kept bytes, without spare capacity as results are kept
+// result returns the bytes kept so far, without spare capacity as results are kept
 // for a long time.
 func (t *tail) result() (kept []byte, truncated bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.trim(t.max)
 	return append([]byte(nil), t.buf...), t.truncated
 }
