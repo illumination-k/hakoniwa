@@ -291,6 +291,29 @@ mise run ci    # fmt/lint/test across all task families
 go run ./cmd/hakoniwa version
 ```
 
+### Verification
+
+- **Property tests** with [rapid](https://pgregory.net/rapid) are part of
+  `go test ./...`. They compare a `Manager` with a model over random operations
+  on a session (`property_test.go`), and check that archives of random trees are
+  deterministic and can be restored (`internal/archive`). A failure prints the
+  flags that reproduce it; `-rapid.checks=1000` searches longer.
+- **Mutation tests** with [mutrim](https://github.com/illumination-k/mutrim) show
+  which changes to the root package, `statestore/objstate` and `internal/archive`
+  no test notices. They are informational: CI runs them weekly and on demand, not
+  for pull requests, and no score fails the job. To run them locally, which is
+  slow, use the task below. It prints a JSON summary and writes the details to
+  `.mutrim/`, such as `mutation-report.html`.
+  - Only one mutant per source line is run, so the score is that of a sample.
+  - Read the score as an upper bound. A mutant that exceeds the time limit of
+    10 s, which `mutrim test` has no option for, is a `timeout` and counts as
+    killed, although it may just have been slow. A `run_error`, where the test
+    process died without a failed test, counts neither as killed nor as survived.
+
+```bash
+mise run verify:mutrim
+```
+
 ### Storage conformance tests
 
 `go test ./...` runs the conformance suite (`internal/storetest`) against an

@@ -11,11 +11,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 
 	"github.com/illumination-k/hakoniwa"
 	"github.com/illumination-k/hakoniwa/internal/fake"
+	"github.com/illumination-k/hakoniwa/internal/proptest"
 	"github.com/illumination-k/hakoniwa/statestore/objstate"
 )
 
@@ -28,14 +28,16 @@ const (
 // HTTP; only Kubernetes and the storage service are missing.
 type env struct {
 	*hakoniwa.Manager
-	t       *testing.T
+	t       proptest.TB
 	store   *fake.Store
 	states  *objstate.Store
 	runtime *fake.Runtime
 	faults  *faults
 	limits  hakoniwa.Limits
 	// ahead is how much the clock of the Manager is ahead of the real one.
-	ahead         atomic.Int64
+	ahead atomic.Int64
+	// created has the creation time of sandboxes by UID; see clockedRuntime.
+	created       sync.Map
 	sweepInterval time.Duration
 }
 
@@ -43,12 +45,12 @@ func (e *env) now() time.Time { return time.Now().Add(time.Duration(e.ahead.Load
 
 func (e *env) advance(d time.Duration) { e.ahead.Add(int64(d)) }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t proptest.TB) *env {
 	t.Helper()
 	return newLimitedEnv(t, hakoniwa.Limits{})
 }
 
-func newLimitedEnv(t *testing.T, limits hakoniwa.Limits) *env {
+func newLimitedEnv(t proptest.TB, limits hakoniwa.Limits) *env {
 	t.Helper()
 	store := fake.NewStore()
 	t.Cleanup(store.Close)
@@ -65,7 +67,7 @@ func (e *env) restart() {
 	m, err := hakoniwa.New(hakoniwa.Config{
 		States:  faultyStates{objstate.New(faultyBucket{e.store, e.faults}), e.faults},
 		Objects: faultyObjects{e.store, e.faults},
-		Runtime: faultyRuntime{e.runtime, e.faults},
+		Runtime: faultyRuntime{clockedRuntime{e.runtime, e}, e.faults},
 		Secret:  bytes.Repeat([]byte("s"), 32),
 		Writer:  "test",
 		Limits:  e.limits,
@@ -77,14 +79,14 @@ func (e *env) restart() {
 	e.Manager = m
 }
 
-func must(t *testing.T, err error) {
+func must(t proptest.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-func wantErr(t *testing.T, err, want error) {
+func wantErr(t proptest.TB, err, want error) {
 	t.Helper()
 	if !errors.Is(err, want) {
 		t.Fatalf("error = %v, want %v", err, want)
@@ -195,7 +197,10 @@ func (e *env) block() (release func(), wait func() error) {
 	errs := make(chan error, 1)
 	m := e.Manager // the test may restart it meanwhile
 	go func() {
-		req := shell("touch " + started + "; until [ -e " + released + " ]; do sleep 0.01; done")
+		// It may miss released, which is soon deleted with its directory, and a
+		// test that is killed does not release it. So it also ends when the
+		// directory or the test process is gone.
+		req := shell("touch " + started + "; until [ -e " + released + " ] || ! [ -d " + dir + " ] || ! kill -0 $PPID; do sleep 0.01; done")
 		req.ExecID = "blocker"
 		_, err := m.Exec(e.t.Context(), ns, id, req)
 		errs <- err
@@ -385,6 +390,32 @@ func (o faultyObjects) List(ctx context.Context, prefix string) ([]hakoniwa.Obje
 
 func (o faultyObjects) Delete(ctx context.Context, key string) error {
 	return o.faults.call(callDeleteArchive, func() error { return o.ObjectStore.Delete(ctx, key) })
+}
+
+// clockedRuntime dates sandboxes by the clock of the Manager. Otherwise every
+// sandbox would look as old as that clock is ahead.
+type clockedRuntime struct {
+	hakoniwa.Runtime
+	env *env
+}
+
+func (r clockedRuntime) CreateSandbox(ctx context.Context, spec hakoniwa.SandboxSpec) (*hakoniwa.SandboxRef, error) {
+	ref, err := r.Runtime.CreateSandbox(ctx, spec)
+	if err == nil {
+		ref.CreatedAt = r.env.now().UTC()
+		r.env.created.Store(ref.UID, ref.CreatedAt)
+	}
+	return ref, err
+}
+
+func (r clockedRuntime) ListSandboxes(ctx context.Context) ([]*hakoniwa.SandboxRef, error) {
+	refs, err := r.Runtime.ListSandboxes(ctx)
+	for _, ref := range refs {
+		if created, ok := r.env.created.Load(ref.UID); ok {
+			ref.CreatedAt = created.(time.Time)
+		}
+	}
+	return refs, err
 }
 
 type faultyRuntime struct {

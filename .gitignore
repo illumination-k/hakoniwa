@@ -29,3 +29,6 @@ go.work.sum
 # Hakoniwa binary and local session data
 /hakoniwa
 /.hakoniwa/
+
+# Output of mutrim (mise run verify:mutrim)
+/.mutrim/

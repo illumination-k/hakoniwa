@@ -19,18 +19,19 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/illumination-k/hakoniwa/internal/archive"
+	"github.com/illumination-k/hakoniwa/internal/proptest"
 )
 
 const limit = 10 << 20
 
-func must(t *testing.T, err error) {
+func must(t proptest.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-func write(t *testing.T, dir, name, content string) {
+func write(t proptest.TB, dir, name, content string) {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	must(t, os.MkdirAll(filepath.Dir(path), 0o750))
@@ -42,21 +43,21 @@ func chmod(path string, mode fs.FileMode) error {
 	return os.Chmod(path, mode) //nolint:gosec // any mode is fine in a test directory
 }
 
-func read(t *testing.T, path string) []byte {
+func read(t proptest.TB, path string) []byte {
 	t.Helper()
 	content, err := os.ReadFile(path) //nolint:gosec // test files
 	must(t, err)
 	return content
 }
 
-func create(t *testing.T, dir string) *archive.File {
+func create(t proptest.TB, dir string) *archive.File {
 	t.Helper()
 	file, err := archive.Create(t.Context(), dir, t.TempDir(), limit)
 	must(t, err)
 	return file
 }
 
-func extract(t *testing.T, file *archive.File) string {
+func extract(t proptest.TB, file *archive.File) string {
 	t.Helper()
 	r, err := os.Open(file.Path)
 	must(t, err)
@@ -67,7 +68,7 @@ func extract(t *testing.T, file *archive.File) string {
 }
 
 // tree describes everything below dir that an archive keeps.
-func tree(t *testing.T, dir string) []string {
+func tree(t proptest.TB, dir string) []string {
 	t.Helper()
 	var entries []string
 	must(t, filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
