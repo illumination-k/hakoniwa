@@ -1,0 +1,182 @@
+[
+  {
+    "file": "archive/index.go",
+    "func": "(signature).same",
+    "original": "s == other",
+    "replacement": "s.mode == other.mode && s.size == other.size && s.modified == other.modified",
+    "description": "a change that restores size and modification time is missed"
+  },
+  {
+    "file": "archive/index.go",
+    "func": "(signature).same",
+    "original": "s.mode == other.mode",
+    "replacement": "s == other",
+    "description": "every file created in a directory counts as a change of the directory"
+  },
+  {
+    "file": "archive/index.go",
+    "func": "(*tree).stored",
+    "original": "slices.Contains(names, first)",
+    "replacement": "true",
+    "description": "a hard link is kept in a layer whose entry with the content is gone"
+  },
+  {
+    "file": "archive/index.go",
+    "func": "(*tree).compare",
+    "original": "e.isDir() || !old.isDir()",
+    "replacement": "e != nil && old != nil",
+    "description": "what was in a directory comes back after a file replaced it"
+  },
+  {
+    "file": "archive/index.go",
+    "func": "(*tree).assign",
+    "original": "name != \".\"",
+    "replacement": "name == rel",
+    "description": "a layer lacks the parent directories of its entries"
+  },
+  {
+    "file": "archive/create.go",
+    "func": "createLayer",
+    "original": "deleted = append(deleted, layer.deleted...)",
+    "replacement": "_ = layer",
+    "description": "merging layers forgets what they deleted"
+  },
+  {
+    "file": "archive/create.go",
+    "func": "createSettledLayer",
+    "original": "found.settle(ctx)",
+    "replacement": "func() error { _ = found; return nil }()",
+    "description": "a change right after the scan can have the time that the index already has"
+  },
+  {
+    "file": "archive/create.go",
+    "func": "(*layerWriter).addContent",
+    "original": "opened != scanned",
+    "replacement": "opened.size != scanned.size",
+    "description": "a file that changes after the scan is archived, but indexed as it was"
+  },
+  {
+    "file": "archive/extract.go",
+    "func": "ExtractLayers",
+    "original": "found.settle(ctx)",
+    "replacement": "func() error { _ = found; return nil }()",
+    "description": "a change right after the scan can have the time that the index already has"
+  },
+  {
+    "file": "archive/extract.go",
+    "func": "(*layerExtractor).read",
+    "original": "!marked",
+    "replacement": "!marked && end < 0",
+    "description": "an archive that lacks whole zstd frames at the end is accepted"
+  },
+  {
+    "file": "archive/extract.go",
+    "func": "(*layerExtractor).readDeleted",
+    "original": "l.number == 0",
+    "replacement": "false",
+    "description": "layers without the oldest one are accepted"
+  },
+  {
+    "file": "archive/extract.go",
+    "func": "(*layerExtractor).validate",
+    "original": "visible && header.Typeflag == tar.TypeDir && l.isDir[rel]",
+    "replacement": "visible && header.Typeflag == tar.TypeDir",
+    "description": "an older layer writes through a symlink of a newer one"
+  },
+  {
+    "file": "archive/extract.go",
+    "func": "(*layerExtractor).validate",
+    "original": "visible = false",
+    "replacement": "",
+    "description": "what a newer layer deleted comes back"
+  },
+  {
+    "file": "archive/extract.go",
+    "func": "(*layerExtractor).validate",
+    "original": "_, ok = l.files[target]",
+    "replacement": "_, ok = l.created[target]",
+    "description": "a hard link gets the content that a newer layer has"
+  },
+  {
+    "file": "archive/extract.go",
+    "func": "(*extractor).extractLayer",
+    "original": "failure != nil",
+    "replacement": "false",
+    "description": "a file that could not be written goes unnoticed"
+  },
+  {
+    "file": "checkpoint.go",
+    "original": "manifest.Validate()",
+    "replacement": "error(nil)",
+    "description": "what a lying agent says reaches the commit, which is then repeated for good"
+  },
+  {
+    "file": "statestore/objstate/objstate.go",
+    "original": "json.RejectUnknownMembers(true)",
+    "replacement": "json.RejectUnknownMembers(false)",
+    "description": "fields of a later version are ignored"
+  },
+  {
+    "file": "statestore/objstate/objstate.go",
+    "func": "checkRecord",
+    "original": "return errMisplaced",
+    "replacement": "return nil",
+    "description": "a state record of another session is accepted"
+  },
+  {
+    "file": "statestore/objstate/objstate.go",
+    "func": "checkManifest",
+    "original": "return errMisplaced",
+    "replacement": "return nil",
+    "description": "a manifest of another session is accepted"
+  },
+  {
+    "file": "statestore/objstate/objstate.go",
+    "func": "checkRecord",
+    "original": "rec.Validate()",
+    "replacement": "error(nil)",
+    "description": "an invalid state record is accepted"
+  },
+  {
+    "file": "statestore/objstate/objstate.go",
+    "func": "checkManifest",
+    "original": "m.Validate()",
+    "replacement": "error(nil)",
+    "description": "an invalid manifest is accepted"
+  },
+  {
+    "file": "archive/index.go",
+    "func": "(*tree).stored",
+    "original": "e.layer == pending || e.first != first",
+    "replacement": "e == nil",
+    "description": "a layer has a new hard link without the entry it links to"
+  },
+  {
+    "file": "archive/create.go",
+    "func": "createLayer",
+    "original": "size > maxDeleted",
+    "replacement": "false",
+    "description": "a list of deleted paths is written that Extract refuses"
+  },
+  {
+    "file": "archive/extract.go",
+    "func": "(*layerExtractor).extract",
+    "original": "l.layers[l.number].cost += entryCost + header.Size",
+    "replacement": "",
+    "description": "after a restore, layers are merged by other costs than before"
+  },
+  {
+    "file": "archive/frames.go",
+    "func": "(*frameWriter).finish",
+    "original": "f.writeOldest()",
+    "replacement": "func() error { _ = f.writeOldest(); return nil }()",
+    "description": "an archive that did not fit on the disk counts as complete"
+  },
+  {
+    "file": "archive/frames.go",
+    "func": "(*frameWriter).compress",
+    "original": "f.writeOldest()",
+    "replacement": "func() error { _ = f.writeOldest(); return nil }()",
+    "description": "a frame that could not be written is missing in the archive without an error"
+  }
+]

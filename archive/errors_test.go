@@ -76,7 +76,8 @@ func TestLimitErrorDetails(t *testing.T) {
 		},
 		"directory": {
 			archive.Options{MaxBytes: 511},
-			archive.LimitError{Kind: archive.LimitBytes, Limit: 511, Actual: 512, Entry: "workspace/a"},
+			// Create adds up the files first, before it writes anything.
+			archive.LimitError{Kind: archive.LimitBytes, Limit: 511, Actual: 3000, Entry: "workspace/a/file"},
 			archive.LimitError{Kind: archive.LimitBytes, Limit: 511, Actual: 512},
 		},
 		"single file": {

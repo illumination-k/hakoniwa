@@ -1,7 +1,7 @@
 # archive
 
 A Go package that turns a directory tree into a **deterministic tar+zstd
-archive** and back. [Hakoniwa](https://github.com/illumination-k/hakoniwa) uses it for the checkpoints of its
+archive** and back, in full or as layers that have only what changed. [Hakoniwa](https://github.com/illumination-k/hakoniwa) uses it for the checkpoints of its
 sandboxes.
 
 Pre-1.0: the API and the archive format may still change without notice. It
@@ -30,7 +30,7 @@ needs a Unix-like system.
 - **Safe to extract**: nothing is ever written outside the destination, also not
   through a symlink. Archives that `Create` would not produce are refused.
 
-Nothing may write to the tree during `Create`. `Extract` needs an empty
+Nothing may write to the tree during `Create` or `CreateLayer`. `Extract` needs an empty
 directory that nobody else uses, and **leaves it partially filled if it fails**.
 
 ## Usage
@@ -59,6 +59,40 @@ defer r.Close()
 return archive.Extract(ctx, r, emptyDir, opts)
 ```
 
+## Layers
+
+`CreateLayer` archives only what changed since the last one, and `ExtractLayers`
+puts layers together again:
+
+```go
+layer, err := archive.CreateLayer(ctx, dir, tempDir, index, opts) // index is nil at first
+if err != nil {
+	return err
+}
+if layer.File != nil { // otherwise nothing changed
+	// Store the file. Only if that succeeded:
+	stored = append(stored[:layer.Keep], layer.File)
+	index = layer.Index
+}
+
+// From the oldest layer to the newest. The index is for the next CreateLayer.
+index, err = archive.ExtractLayers(ctx, readers, emptyDir, opts)
+```
+
+- **A new layer may replace older ones**: only the `Keep` oldest remain below it.
+  So there are never many, and little of what they contain is obsolete.
+- **Changes are found without reading files**, by comparing what the file system
+  tells about them with the index. That includes the change time, which programs
+  cannot set. Writing the same content again counts as a change.
+- **The index is only valid for the directory it was made from**, and is not meant
+  to be stored. Without one, `CreateLayer` archives everything.
+- **Use the new index only once the layer is stored**, and else the old one.
+  Otherwise the next layer would lack what the lost one had.
+- **Format**: a layer is an archive like any other, with all parent directories of
+  its entries. If something was deleted, its first entry is `deleted`, outside of
+  `workspace/`: a list of paths, each followed by a NUL byte, that are hidden in all
+  older layers with everything in them.
+
 ## Patterns
 
 `Options.Patterns` is an ordered list of rules for what `Create` leaves out:
@@ -79,7 +113,7 @@ opts.Patterns = append(archive.SecretsPatterns(), "*.log", "node_modules", "!rel
 - **A directory is left out with everything in it.** No `!` rule can bring back
   something inside: with `logs` and `!keep.log`, `logs/keep.log` is left out. Only
   an exception for the directory itself, `!logs`, keeps it.
-- **Only `Create` uses them.** `Extract` restores all that is in the archive.
+- **Only `Create` and `CreateLayer` use them.** `Extract` restores all that is in the archive.
 - **Bad patterns are errors**: `Create` fails with a `PatternError` if the
   syntax is wrong, or if the pattern could never match because an element is empty,
   `.` or `..`, as in `.ssh/` and `./.env`, or because a slash is escaped (`\/`).
@@ -100,6 +134,10 @@ matters, as Hakoniwa does in its manifests.
 what was created under some limits can be extracted under them. **0 means
 unlimited**, which is not advisable for archives from others. Negative limits fail
 with `ErrInvalid`.
+
+With layers, `MaxFiles` and `MaxSingleFile` are for the whole workspace. `MaxBytes`
+is for the tar stream of each layer, and for the file contents of the whole
+workspace.
 
 | Field           | Limits                                               | Error             |
 | --------------- | ---------------------------------------------------- | ----------------- |
